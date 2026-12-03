@@ -128,7 +128,7 @@ async function convertToWebp(buffer, mediaMessage, tmpDir) {
         try {
             const output2 = path.join(tmpDir, `sticker_small_${Date.now()}.webp`);
             const fileSizeKB = buffer.length / 1024;
-            const isLarge = fileSizeKB > 5000;
+            const isLarge = fileSizeKB > 10000;
             const fallbackCmd = isLarge
                 ? `ffmpeg -y -i "${inputPath}" -t 2 -vf "scale=320:320:force_original_aspect_ratio=decrease,fps=8,pad=320:320:(ow-iw)/2:(oh-ih)/2:color=#00000000" -c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p -quality 30 -compression_level 6 -b:v 100k "${output2}"`
                 : `ffmpeg -y -i "${inputPath}" -t 3 -vf "scale=512:512:force_original_aspect_ratio=decrease,fps=12,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000" -c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p -quality 45 -compression_level 6 -b:v 150k "${output2}"`;
@@ -209,7 +209,7 @@ module.exports = {
         // Check video duration
         if (located.mediaType === 'videoMessage') {
             const dur = located.mediaMessage?.videoMessage?.seconds || 0;
-            if (dur > 11) {
+            if (dur > 15) {
                 return sock.sendMessage(jid, {
                     text: '❌ Video too long! Maximum 10 seconds.',
                     contextInfo: CYBERNOVA_CONTEXT,
