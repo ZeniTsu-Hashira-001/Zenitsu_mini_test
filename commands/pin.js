@@ -138,7 +138,7 @@ async function downloadImage(url) {
 
 module.exports = {
   name: 'pin',
-  aliases: ['img', 'image', 'search'],
+  aliases: ['imgpin', 'imagepin', 'searchpin'],
   description: 'Search and send images from the web (Pinterest → Bing)',
   usage: '.pin <query> [--n=2]',
   adminOnly: false,
