@@ -25,7 +25,7 @@ function getCached(key) {
 
 function setCache(key, data) {
     cache.set(key, { data, timestamp: Date.now() });
-    if (cache.size > 200) {
+    if (cache.size > 300) {
         const oldest = [...cache.entries()].sort((a, b) => a[1].timestamp - b[1].timestamp)[0];
         cache.delete(oldest[0]);
     }
@@ -121,7 +121,7 @@ async function fetchFromWikipedia(query, lang = 'en') {
         }
 
         let content = page.extract.slice(0, 500);
-        if (page.extract.length > 500) {
+        if (page.extract.length > 1000) {
             content = content.slice(0, content.lastIndexOf(' ')) + '...';
         }
 
@@ -171,8 +171,8 @@ async function fetchFromWiktionary(query, lang = 'en') {
             return null;
         }
 
-        let content = page.extract.slice(0, 350);
-        if (page.extract.length > 350) {
+        let content = page.extract.slice(0, 500);
+        if (page.extract.length > 500) {
             content = content.slice(0, content.lastIndexOf(' ')) + '...';
         }
 
@@ -281,8 +281,8 @@ async function fetchFromWikiquote(query, lang = 'en') {
             return null;
         }
 
-        let content = page.extract.slice(0, 350);
-        if (page.extract.length > 350) {
+        let content = page.extract.slice(0, 500);
+        if (page.extract.length > 500) {
             content = content.slice(0, content.lastIndexOf(' ')) + '...';
         }
 
@@ -405,7 +405,7 @@ async function fetchBookInfo(query) {
         const content = `📖 *Author:* ${(book.author_name || ['N/A']).join(', ')}\n` +
                        `📅 *Published:* ${book.first_publish_year || 'N/A'}\n` +
                        `⭐ *Editions:* ${book.edition_count || 'N/A'}\n` +
-                       `🔖 *Subjects:* ${(book.subject || []).slice(0, 3).join(', ') || 'N/A'}\n` +
+                       `🔖 *Subjects:* ${(book.subject || []).slice(0, 5).join(', ') || 'N/A'}\n` +
                        `📝 *ISBN:* ${(book.isbn || []).slice(0, 2).join(', ') || 'N/A'}`;
 
         return {
@@ -444,7 +444,7 @@ async function fetchDictionary(query, lang = 'en') {
         const meanings = entry.meanings || [];
         
         let content = `📖 *Definition*\n\n`;
-        for (const meaning of meanings.slice(0, 3)) {
+        for (const meaning of meanings.slice(0, 5)) {
             const partOfSpeech = meaning.partOfSpeech || 'N/A';
             const definition = meaning.definitions?.[0]?.definition || 'No definition';
             content += `*${partOfSpeech}*: ${definition}\n`;
@@ -514,7 +514,7 @@ async function fetchImageInfo(query) {
 // ========================================
 module.exports = {
     name: 'wiki',
-    aliases: ['wikipedia', 'define', 'search', 'info', 'wikidata'],
+    aliases: ['wikipedia', 'define', 'info', 'wikidata'],
     category: 'utility',
 
     async execute({ sock, msg, args, jid }) {
