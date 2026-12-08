@@ -1,4 +1,4 @@
-//commands/vv2.js
+//commands/vv.js
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { spawn } = require('child_process');
 
