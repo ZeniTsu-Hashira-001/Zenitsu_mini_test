@@ -1,6 +1,6 @@
-// ./commands/vv2.js
-
+//commands/saveforme.js
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { spawn } = require('child_process');
 
 // ═══════════════════════════════════════
 // STYLE
@@ -38,34 +38,24 @@ function getRawNumber(jid) {
 
 function isOwnerOfThisBot(sock, senderJid, msg) {
     if (!senderJid) return false;
-
-    // 1. fromMe = toujours owner
     if (msg?.key?.fromMe === true) return true;
 
-    // 2. Le bot lui-même
     const senderRaw = getRawNumber(senderJid);
     const botIds = [];
     if (sock.user?.id)  botIds.push(getRawNumber(sock.user.id));
     if (sock.user?.lid) botIds.push(getRawNumber(sock.user.lid));
     if (botIds.includes(senderRaw)) return true;
 
-    // 3. Via main.js (méthode principale)
     try {
         const main = require('../main.js');
-
-        // Utiliser la méthode complète avec msg
         if (main && typeof main.isOwner === 'function') {
             const result = main.isOwner(sock, senderJid, msg);
             if (result === true) return true;
         }
-
-        // Fallback : vérifier directement les owners du bot
         if (main && typeof main.findBotKey === 'function' && typeof main.isBotOwner === 'function') {
             const key = main.findBotKey(sock);
             if (main.isBotOwner(sock, key, senderJid, msg)) return true;
         }
-
-        // Fallback : CONFIG owner
         if (main?.CONFIG) {
             const ownerJid = main.CONFIG.OWNER_JID ? normalizeJid(main.CONFIG.OWNER_JID) : '';
             const ownerLid = main.CONFIG.OWNER_LID ? normalizeJid(main.CONFIG.OWNER_LID) : '';
@@ -75,22 +65,16 @@ function isOwnerOfThisBot(sock, senderJid, msg) {
             if (main.CONFIG.ownerNumber && senderRaw === main.CONFIG.ownerNumber) return true;
         }
     } catch (e) {
-        console.log('⚠️ vv2 owner check fallback:', e.message);
+        console.log('⚠️ saveforme owner check fallback:', e.message);
     }
 
-    // 4. Fallback : variable d'environnement
     const ownerNumber = process.env.OWNER_NUMBER || process.env.BOT_OWNER || '';
     if (ownerNumber && senderRaw === ownerNumber.replace(/[^0-9]/g, '')) return true;
 
     return false;
 }
 
-// ═══════════════════════════════════════
-// RÉCUPÉRATION DE L'OWNER (JID cible)
-// ═══════════════════════════════════════
-
 function getOwnerJid(sock, senderJid) {
-    // Priorité 1 : CONFIG.OWNER_JID (owner global configuré)
     try {
         const main = require('../main.js');
         if (main?.CONFIG?.OWNER_JID) {
@@ -99,7 +83,6 @@ function getOwnerJid(sock, senderJid) {
         }
     } catch (_) {}
 
-    // Priorité 2 : CONFIG.OWNER_LID
     try {
         const main = require('../main.js');
         if (main?.CONFIG?.OWNER_LID) {
@@ -108,21 +91,18 @@ function getOwnerJid(sock, senderJid) {
         }
     } catch (_) {}
 
-    // Priorité 3 : env OWNER_NUMBER
     const envOwner = process.env.OWNER_NUMBER || process.env.BOT_OWNER || '';
     if (envOwner) {
         const num = envOwner.replace(/[^0-9]/g, '');
         if (num) return `${num}@s.whatsapp.net`;
     }
 
-    // Priorité 4 : le sender lui-même (s'il est owner)
     if (senderJid) {
         const norm = normalizeJid(senderJid);
         if (norm.includes('@s.whatsapp.net')) return norm;
         if (norm.includes('@lid')) return norm;
     }
 
-    // Priorité 5 : le bot lui-même (dernier recours)
     if (sock.user?.id) {
         const norm = normalizeJid(sock.user.id);
         if (norm.includes('@s.whatsapp.net')) return norm;
@@ -135,12 +115,88 @@ function getOwnerJid(sock, senderJid) {
 }
 
 // ═══════════════════════════════════════
+// VIEW-ONCE HELPERS
+// ═══════════════════════════════════════
+
+function unwrapViewOnce(quoted) {
+    if (!quoted || typeof quoted !== 'object') return null;
+    const wrappers = ['viewOnceMessageV2Extension', 'viewOnceMessageV2', 'viewOnceMessage'];
+    for (const w of wrappers) {
+        const inner = quoted[w]?.message;
+        if (inner && typeof inner === 'object') return inner;
+    }
+    return null;
+}
+
+function isViewOnceStub(quoted) {
+    const stubParams = quoted?.messageStubParameters || [];
+    if (Array.isArray(stubParams) && stubParams.includes('view_once_unavailable')) {
+        return true;
+    }
+    const inner = unwrapViewOnce(quoted);
+    if (inner) {
+        const media = inner.imageMessage || inner.videoMessage || inner.audioMessage;
+        if (media && !media.mediaKey && !media.url) return true;
+    }
+    return false;
+}
+
+function extractViewOnceMedia(quoted) {
+    const inner = unwrapViewOnce(quoted);
+    if (inner) {
+        if (inner.imageMessage) return { type: 'image', message: inner.imageMessage };
+        if (inner.videoMessage) return { type: 'video', message: inner.videoMessage };
+        if (inner.audioMessage) return { type: 'audio', message: inner.audioMessage };
+    }
+    if (quoted.imageMessage?.viewOnce) return { type: 'image', message: quoted.imageMessage };
+    if (quoted.videoMessage?.viewOnce) return { type: 'video', message: quoted.videoMessage };
+    if (quoted.audioMessage?.viewOnce) return { type: 'audio', message: quoted.audioMessage };
+    return null;
+}
+
+function convertToMp3(inputBuffer) {
+    return new Promise((resolve, reject) => {
+        let ffmpeg;
+        try {
+            ffmpeg = spawn('ffmpeg', [
+                '-loglevel', 'error',
+                '-i', 'pipe:0',
+                '-vn',
+                '-acodec', 'libmp3lame',
+                '-ab', '128k',
+                '-f', 'mp3',
+                'pipe:1',
+            ]);
+        } catch (err) {
+            return reject(err);
+        }
+        const chunks = [];
+        ffmpeg.stdout.on('data', (c) => chunks.push(c));
+        ffmpeg.stderr.on('data', () => {});
+        ffmpeg.on('error', reject);
+        ffmpeg.on('close', (code) => {
+            if (code === 0 && chunks.length) resolve(Buffer.concat(chunks));
+            else reject(new Error(`ffmpeg exited with code ${code}`));
+        });
+        ffmpeg.stdin.on('error', () => {});
+        ffmpeg.stdin.write(inputBuffer);
+        ffmpeg.stdin.end();
+    });
+}
+
+async function streamToBuffer(stream) {
+    let buffer = Buffer.from([]);
+    for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+    return buffer;
+}
+
+// ═══════════════════════════════════════
 // COMMAND
 // ═══════════════════════════════════════
 
 module.exports = {
     name: 'vv2',
-    aliases: ['viewonce2', 'saveforme', 'vvself'],
+    aliases: ['vvself', 'vvme'],
     category: 'owner',
 
     async execute({ sock, msg, args, jid }) {
@@ -159,52 +215,41 @@ module.exports = {
             || msg.message?.videoMessage?.contextInfo;
 
         const quoted = contextInfo?.quotedMessage;
+        if (!quoted) return;
 
-        if (!quoted) return; // Silencieux
-
-        let mediaType = null;
-        let mediaMessage = null;
-
-        if (quoted.imageMessage?.viewOnce || quoted.imageMessage?.viewOnceV2) {
-            mediaType = 'image';
-            mediaMessage = quoted.imageMessage;
-        } else if (quoted.videoMessage?.viewOnce || quoted.videoMessage?.viewOnceV2) {
-            mediaType = 'video';
-            mediaMessage = quoted.videoMessage;
-        } else if (quoted.audioMessage?.viewOnce || quoted.audioMessage?.viewOnceV2) {
-            mediaType = 'audio';
-            mediaMessage = quoted.audioMessage;
-        } else {
-            return; // Silencieux
+        // ─────────────────────────────────
+        // Stub detection (silencieuse)
+        // ─────────────────────────────────
+        if (isViewOnceStub(quoted)) {
+            console.log('⚠️ saveforme: stub detected (view_once_unavailable) — check browser Android');
+            return;
         }
 
+        // ─────────────────────────────────
+        // Extract media (image / video / audio)
+        // ─────────────────────────────────
+        const media = extractViewOnceMedia(quoted);
+        if (!media) return;
+
+        const { type: mediaType, message: mediaMessage } = media;
+
         try {
-            // ─────────────────────────────────
-            // Déterminer le JID cible (owner)
-            // ─────────────────────────────────
             const targetJid = getOwnerJid(sock, senderJid);
             if (!targetJid) {
                 console.log('❌ vv2: no target JID found');
                 return;
             }
 
-            console.log(`📤 vv2: sending to ${targetJid}`);
+            console.log(`📤 vv2: sending ${mediaType} to ${targetJid}`);
 
-            // ─────────────────────────────────
-            // Télécharger le média
-            // ─────────────────────────────────
             const stream = await downloadContentFromMessage(mediaMessage, mediaType);
-            let buffer = Buffer.from([]);
-            for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+            const buffer = await streamToBuffer(stream);
 
             if (!buffer || buffer.length < 100) {
-                console.log('❌ vv2: empty buffer');
+                console.log('❌ saveforme: empty buffer');
                 return;
             }
 
-            // ─────────────────────────────────
-            // Infos du message
-            // ─────────────────────────────────
             const caption = mediaMessage.caption || '';
             const senderNumber = getRawNumber(senderJid);
             const chatName = jid.endsWith('@g.us')
@@ -238,33 +283,51 @@ module.exports = {
                     caption: infoText,
                     contextInfo: contextWithMention,
                 });
-            } else if (mediaType === 'video') {
+            }
+
+            else if (mediaType === 'video') {
                 await sock.sendMessage(targetJid, {
                     video: buffer,
                     caption: infoText,
                     mimetype: 'video/mp4',
                     contextInfo: contextWithMention,
                 });
-            } else if (mediaType === 'audio') {
-                // Envoyer l'audio d'abord
-                await sock.sendMessage(targetJid, {
-                    audio: buffer,
-                    mimetype: 'audio/mp4',
-                    ptt: mediaMessage.ptt || false,
-                });
-                // Puis les infos
+            }
+
+            else if (mediaType === 'audio') {
+                const isPtt = mediaMessage.ptt === true;
+                const mime = mediaMessage.mimetype || 'audio/ogg; codecs=opus';
+
+                // Essai PTT direct
+                try {
+                    await sock.sendMessage(targetJid, {
+                        audio: buffer,
+                        mimetype: mime,
+                        ptt: isPtt,
+                        fileName: `viewonce_${Date.now()}.ogg`,
+                    });
+                } catch (pttErr) {
+                    console.warn('⚠️ saveforme PTT failed, MP3 fallback:', pttErr.message);
+                    const mp3 = await convertToMp3(buffer);
+                    await sock.sendMessage(targetJid, {
+                        audio: mp3,
+                        mimetype: 'audio/mpeg',
+                        ptt: false,
+                        fileName: `viewonce_${Date.now()}.mp3`,
+                    });
+                }
+
+                // Puis la carte d’infos
                 await sock.sendMessage(targetJid, {
                     text: infoText,
                     contextInfo: contextWithMention,
                 });
             }
 
-            // ⭐ AUCUNE réaction, AUCUN message dans le chat d'origine
-            console.log(`✅ vv2: media (${mediaType}, ${sizeMB} MB) sent to owner`);
+            console.log(`✅ saveforme: ${mediaType} (${sizeMB} MB) sent to owner`);
 
         } catch (err) {
-            // Silencieux en cas d'erreur (log uniquement)
-            console.error('❌ vv2:', err.message);
+            console.error('❌ saveforme:', err.message);
         }
     },
 };
