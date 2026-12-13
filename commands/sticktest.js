@@ -19,9 +19,9 @@ const DEFAULT_PACK = '🇿enitsu Mini';
 const DEFAULT_AUTHOR = '모🅒🅨🅑🅔🅡🅝🅞🅥🅐 🌟';
 
 const MAX_DURATION_SEC = 15;
-const MAX_SOURCE_MB = 2048;             // limite théorique demandée
-const MAX_OUTPUT_BYTES = 950 * 1024;    // limite WebP animé WhatsApp
-const MAX_VIDEO_SEND_BYTES = 60 * 1024 * 1024; // limite envoi vidéo WhatsApp
+const MAX_SOURCE_MB = 2048;
+const MAX_OUTPUT_BYTES = 950 * 1024;
+const MAX_VIDEO_SEND_BYTES = 60 * 1024 * 1024;
 
 const CYBERNOVA_CONTEXT = {
     forwardingScore: 350,
@@ -34,7 +34,7 @@ const CYBERNOVA_CONTEXT = {
 };
 
 // ═══════════════════════════════════════
-// UNWRAP VIEW-ONCE CONTAINERS
+// VIEW-ONCE UNWRAPPER
 // ═══════════════════════════════════════
 
 function unwrapViewOnce(m) {
@@ -59,16 +59,12 @@ const MEDIA_TYPES = ['imageMessage', 'videoMessage', 'stickerMessage', 'ptvMessa
 
 function locateMedia(msg) {
     const raw = msg.message || {};
-
-    // 1. Direct
     const direct = unwrapViewOnce(raw);
+
     for (const t of MEDIA_TYPES) {
-        if (direct[t]) {
-            return { type: t, mediaMessage: direct[t], quotedInfo: null };
-        }
+        if (direct[t]) return { type: t, mediaMessage: direct[t], quotedInfo: null };
     }
 
-    // 2. Quoted (possibly wrapped in view-once)
     const ctx =
         raw.extendedTextMessage?.contextInfo ||
         raw.imageMessage?.contextInfo ||
@@ -81,9 +77,7 @@ function locateMedia(msg) {
     if (ctx?.quotedMessage) {
         const quoted = unwrapViewOnce(ctx.quotedMessage);
         for (const t of MEDIA_TYPES) {
-            if (quoted[t]) {
-                return { type: t, mediaMessage: quoted[t], quotedInfo: ctx };
-            }
+            if (quoted[t]) return { type: t, mediaMessage: quoted[t], quotedInfo: ctx };
         }
     }
 
@@ -91,7 +85,7 @@ function locateMedia(msg) {
 }
 
 // ═══════════════════════════════════════
-// REPLY CONTEXT (for profile picture)
+// REPLY CONTEXT
 // ═══════════════════════════════════════
 
 function getReplyContext(msg) {
@@ -119,7 +113,6 @@ function getReplyContext(msg) {
 async function downloadMedia(sock, msg, located) {
     const { type, mediaMessage, quotedInfo } = located;
 
-    // Normalize ptvMessage → videoMessage for Baileys download
     const normalized =
         type === 'ptvMessage'
             ? { videoMessage: mediaMessage }
@@ -146,7 +139,7 @@ async function downloadMedia(sock, msg, located) {
 }
 
 // ═══════════════════════════════════════
-// AUDIO DETECTION (ffprobe)
+// AUDIO STREAM DETECTION
 // ═══════════════════════════════════════
 
 async function hasAudioStream(filePath) {
@@ -163,62 +156,50 @@ async function hasAudioStream(filePath) {
 }
 
 // ═══════════════════════════════════════
-// CONVERT TO WEBP
+// VIDEO → STICKER (FIXED)
 // ═══════════════════════════════════════
 
-async function convertToWebp(inputPath, tmpDir, isVideo) {
+async function convertVideoToSticker(inputPath, tmpDir, durationSec) {
     const outputPath = path.join(tmpDir, `sticker_${Date.now()}.webp`);
-    const scale = '512:512';
+    const limit = Math.min(Math.max(durationSec || MAX_DURATION_SEC, 1), MAX_DURATION_SEC);
 
-    let cmd;
-    if (isVideo) {
-        cmd =
-            `ffmpeg -y -i "${inputPath}" -t ${MAX_DURATION_SEC} ` +
-            `-vf "scale=${scale}:force_original_aspect_ratio=decrease,fps=15,` +
-            `pad=${scale}:(ow-iw)/2:(oh-ih)/2:color=#00000000" ` +
-            `-c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p ` +
-            `-quality 70 -compression_level 6 -b:v 500k "${outputPath}"`;
-    } else {
-        cmd =
-            `ffmpeg -y -i "${inputPath}" ` +
-            `-vf "scale=${scale}:force_original_aspect_ratio=decrease,format=rgba,` +
-            `pad=${scale}:(ow-iw)/2:(oh-ih)/2:color=#00000000" ` +
-            `-c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p ` +
-            `-quality 80 -compression_level 6 "${outputPath}"`;
-    }
+    // Pas de -vsync 0 (incompatible ffmpeg 9). crop=512:512 centré, loop 0, -fs strict.
+    const cmd =
+        `ffmpeg -y -i "${inputPath}" ` +
+        `-t ${limit} ` +
+        `-vf "scale=512:512:force_original_aspect_ratio=increase,crop=512:512,fps=15" ` +
+        `-c:v libwebp -quality 75 -loop 0 -an -fs 800K ` +
+        `"${outputPath}"`;
 
     try {
         await execAsync(cmd, { timeout: 60000 });
     } catch (err) {
-        throw new Error(`FFmpeg conversion failed: ${err.message}`);
+        throw new Error(`FFmpeg video conversion failed: ${err.message}`);
     }
 
-    if (!fs.existsSync(outputPath)) throw new Error('Output file not created');
+    if (!fs.existsSync(outputPath)) throw new Error('Video sticker output not created');
 
     let webpBuffer = fs.readFileSync(outputPath);
 
-    // Re-encode animated WebP if above WhatsApp limit
-    if (isVideo && webpBuffer.length > MAX_OUTPUT_BYTES) {
-        const output2 = path.join(tmpDir, `sticker_small_${Date.now()}.webp`);
-        const ratio = MAX_OUTPUT_BYTES / webpBuffer.length;
-        const quality = Math.max(30, Math.floor(70 * ratio));
-        const fps = ratio < 0.5 ? 10 : 12;
-
+    // Safety re-encode si dépasse encore la limite WhatsApp
+    if (webpBuffer.length > MAX_OUTPUT_BYTES) {
+        console.warn(`⚠️ sticker too big (${(webpBuffer.length / 1024).toFixed(0)} KB), re-encoding...`);
+        const fallbackPath = path.join(tmpDir, `sticker_small_${Date.now()}.webp`);
         const fallbackCmd =
-            `ffmpeg -y -i "${inputPath}" -t ${MAX_DURATION_SEC} ` +
-            `-vf "scale=512:512:force_original_aspect_ratio=decrease,fps=${fps},` +
-            `pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000" ` +
-            `-c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p ` +
-            `-quality ${quality} -compression_level 6 -b:v 300k "${output2}"`;
+            `ffmpeg -y -i "${inputPath}" ` +
+            `-t ${limit} ` +
+            `-vf "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,fps=10" ` +
+            `-c:v libwebp -quality 45 -loop 0 -an -fs 700K ` +
+            `"${fallbackPath}"`;
 
         try {
             await execAsync(fallbackCmd, { timeout: 45000 });
-            if (fs.existsSync(output2)) {
-                webpBuffer = fs.readFileSync(output2);
-                try { fs.unlinkSync(output2); } catch (_) {}
+            if (fs.existsSync(fallbackPath)) {
+                webpBuffer = fs.readFileSync(fallbackPath);
+                try { fs.unlinkSync(fallbackPath); } catch (_) {}
             }
         } catch (err) {
-            console.warn('⚠️ Fallback re-encode failed:', err.message);
+            console.warn('⚠️ fallback re-encode failed:', err.message);
         }
     }
 
@@ -226,7 +207,32 @@ async function convertToWebp(inputPath, tmpDir, isVideo) {
 }
 
 // ═══════════════════════════════════════
-// METADATA (pack + author)
+// IMAGE → STICKER
+// ═══════════════════════════════════════
+
+async function convertImageToSticker(inputPath, tmpDir) {
+    const outputPath = path.join(tmpDir, `sticker_${Date.now()}.webp`);
+    const scale = '512:512';
+
+    const cmd =
+        `ffmpeg -y -i "${inputPath}" ` +
+        `-vf "scale=${scale}:force_original_aspect_ratio=decrease,format=rgba,` +
+        `pad=${scale}:(ow-iw)/2:(oh-ih)/2:color=#00000000" ` +
+        `-c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p ` +
+        `-quality 80 -compression_level 6 "${outputPath}"`;
+
+    try {
+        await execAsync(cmd, { timeout: 30000 });
+    } catch (err) {
+        throw new Error(`FFmpeg image conversion failed: ${err.message}`);
+    }
+
+    if (!fs.existsSync(outputPath)) throw new Error('Image sticker output not created');
+    return fs.readFileSync(outputPath);
+}
+
+// ═══════════════════════════════════════
+// METADATA
 // ═══════════════════════════════════════
 
 async function addMetadata(webpBuffer, packname, author) {
@@ -260,23 +266,62 @@ async function addMetadata(webpBuffer, packname, author) {
 }
 
 // ═══════════════════════════════════════
-// PROFILE PICTURE → STICKER
+// PROFILE PICTURE (robuste + fallback IQ)
 // ═══════════════════════════════════════
+
+async function getProfilePicUrl(sock, jid) {
+    // 1. Méthode standard
+    try {
+        const url = await sock.profilePictureUrl(jid, 'image');
+        if (url && typeof url === 'string' && url.startsWith('http')) {
+            return url;
+        }
+    } catch (err) {
+        console.warn(`⚠️ profilePictureUrl threw for ${jid}: ${err.message}`);
+    }
+
+    // 2. Fallback IQ direct (contourne le bug 500 / URL vide)
+    if (typeof sock.query !== 'function') return null;
+
+    try {
+        const result = await sock.query({
+            tag: 'iq',
+            attrs: {
+                target: jid,
+                to: 's.whatsapp.net',
+                type: 'get',
+                xmlns: 'w:profile:picture',
+            },
+            content: [{ tag: 'picture', attrs: { type: 'image', query: 'url' } }],
+        });
+
+        const content = result?.content || [];
+        const pictureNode = Array.isArray(content)
+            ? content.find((n) => n?.tag === 'picture')
+            : null;
+        const url = pictureNode?.attrs?.url;
+        if (url && typeof url === 'string' && url.startsWith('http')) {
+            return url;
+        }
+    } catch (err) {
+        console.warn(`⚠️ IQ fallback failed for ${jid}: ${err.message}`);
+    }
+
+    return null;
+}
 
 async function processProfilePicture(sock, msg, jid, participant, packname, author) {
     try { await sock.sendMessage(jid, { react: { text: '🖼️', key: msg.key } }); } catch (_) {}
 
     try {
-        let url = null;
-        try { url = await sock.profilePictureUrl(participant, 'image'); }
-        catch { url = null; }
-
+        const url = await getProfilePicUrl(sock, participant);
         if (!url) throw new Error('User has no profile picture or it is hidden');
 
         const res = await axios.get(url, {
             responseType: 'arraybuffer',
             timeout: 15000,
             headers: { 'User-Agent': 'Mozilla/5.0' },
+            maxContentLength: 10 * 1024 * 1024,
         });
         const buffer = Buffer.from(res.data);
         if (!buffer || buffer.length < 100) throw new Error('PP download failed');
@@ -286,7 +331,7 @@ async function processProfilePicture(sock, msg, jid, participant, packname, auth
             const inputPath = path.join(tmpDir, 'input');
             fs.writeFileSync(inputPath, buffer);
 
-            const webpBuffer = await convertToWebp(inputPath, tmpDir, false);
+            const webpBuffer = await convertImageToSticker(inputPath, tmpDir);
             const finalBuffer = await addMetadata(webpBuffer, packname, author);
 
             await sock.sendMessage(jid, {
@@ -312,7 +357,7 @@ async function processProfilePicture(sock, msg, jid, participant, packname, auth
 }
 
 // ═══════════════════════════════════════
-// SEND MENU
+// MENU
 // ═══════════════════════════════════════
 
 function sendMenu(sock, msg, jid) {
@@ -341,14 +386,13 @@ function sendMenu(sock, msg, jid) {
 
 module.exports = {
     name: 'svid',
-    aliases: ['stickertest', 'stickvid', 'stickervideo', 'stcvid'],
+    aliases: ['stickertest', 'stickvid', 'stickvideo', 'stvid'],
     category: 'media',
 
     async execute({ sock, msg, args, jid }) {
         const located = locateMedia(msg);
         const reply = getReplyContext(msg);
 
-        // Parse pack/author (used everywhere)
         const packname = args[0] || DEFAULT_PACK;
         const author = args.slice(1).join(' ') || DEFAULT_AUTHOR;
 
@@ -396,7 +440,13 @@ module.exports = {
                 const isVideo = type === 'videoMessage' || type === 'ptvMessage';
                 const videoHasAudio = isVideo ? await hasAudioStream(inputPath) : false;
 
-                const webpBuffer = await convertToWebp(inputPath, tmpDir, isVideo);
+                let webpBuffer;
+                if (isVideo) {
+                    webpBuffer = await convertVideoToSticker(inputPath, tmpDir, seconds);
+                } else {
+                    webpBuffer = await convertImageToSticker(inputPath, tmpDir);
+                }
+
                 if (!webpBuffer || webpBuffer.length < 100) throw new Error('Conversion failed');
 
                 const finalBuffer = await addMetadata(webpBuffer, packname, author);
@@ -407,12 +457,11 @@ module.exports = {
                     contextInfo: CYBERNOVA_CONTEXT,
                 }, { quoted: msg });
 
-                // Auto stickervideo for videos with sound
+                // Auto stickervideo if video has audio
                 if (isVideo && videoHasAudio) {
                     const sizeMB = (buffer.length / (1024 * 1024)).toFixed(2);
 
                     if (buffer.length > MAX_VIDEO_SEND_BYTES) {
-                        console.log('⚠️ stickervideo: video too large for WhatsApp send');
                         await sock.sendMessage(jid, {
                             text:
                                 `⚠️ *Original video skipped*\n\n` +
