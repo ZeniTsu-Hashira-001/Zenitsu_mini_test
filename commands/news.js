@@ -23,20 +23,35 @@ const NEWS_API = 'https://apis.davidcyriltech.my.id/news/trending';
 const API_TIMEOUT = 25000;
 const OG_TIMEOUT = 15000;
 const MAX_ARTICLES = 3;
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const MAX_THUMB_BYTES = 5 * 1024 * 1024;
+const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 // ═══════════════════════════════════════
 // HELPERS
 // ═══════════════════════════════════════
 
 function isValidUrl(str) {
-    try { const u = new URL(str); return u.protocol === 'http:' || u.protocol === 'https:'; }
-    catch { return false; }
+    try {
+        const u = new URL(str);
+        return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+function domainOf(url) {
+    try { return new URL(url).hostname.replace(/^www\./, ''); }
+    catch { return ''; }
+}
+
+function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
 }
 
 /**
- * Extrait les articles depuis la réponse de l'API news.
- * Gère plusieurs structures possibles.
+ * Extract articles from various possible API shapes.
  */
 function extractArticles(data) {
     if (!data) return [];
@@ -47,68 +62,125 @@ function extractArticles(data) {
     else if (Array.isArray(data)) raw = data;
     else if (data.result && typeof data.result === 'object') raw = [data.result];
 
-    return raw.map(item => ({
-        title: item.title || item.headline || 'Untitled',
-        url: item.url || item.link || item.source_url || '',
-        image: item.image || item.thumbnail || item.urlToImage || '',
-        description: item.description || item.desc || item.snippet || '',
-        source: item.source || item.site || '',
-    })).filter(a => a.url && isValidUrl(a.url));
+    return raw
+        .map((item) => ({
+            title: item.title || item.headline || item.name || 'Untitled',
+            url: item.url || item.link || item.source_url || item.permalink || '',
+            image: item.image || item.thumbnail || item.urlToImage || item.img || '',
+            description: item.description || item.desc || item.snippet || item.excerpt || '',
+            source: item.source || item.site || item.publisher || '',
+        }))
+        .filter((a) => a.url && isValidUrl(a.url));
 }
 
 /**
- * Scrape les balises Open Graph d'une URL (fallback).
- * N'exécute pas JS — même logique que le crawler WhatsApp.
+ * Fetch news from the API.
+ * Tries topic-filtered URL first (if topic provided), falls back to base URL.
+ */
+async function fetchNews(topic) {
+    const urls = [];
+    if (topic && topic.trim()) {
+        urls.push(`${NEWS_API}?q=${encodeURIComponent(topic.trim())}`);
+    }
+    urls.push(NEWS_API);
+
+    let lastErr = null;
+
+    for (const url of urls) {
+        try {
+            console.log(`📰 news: fetching ${url}...`);
+            const { data } = await axios.get(url, {
+                timeout: API_TIMEOUT,
+                headers: { 'User-Agent': UA, Accept: 'application/json' },
+            });
+
+            const articles = extractArticles(data);
+            if (articles.length > 0) {
+                console.log(`✅ news: ${articles.length} article(s) from ${url}`);
+                return articles;
+            }
+        } catch (err) {
+            console.warn(`⚠️ news: ${url} failed → ${err.message}`);
+            lastErr = err;
+        }
+    }
+
+    if (lastErr) throw lastErr;
+    throw new Error('No articles returned by the API');
+}
+
+/**
+ * Scrape Open Graph tags (link preview data).
+ * Does not execute JS — same behavior as WhatsApp's crawler.
  */
 async function scrapeOG(url) {
     try {
         const { data: html } = await axios.get(url, {
             timeout: OG_TIMEOUT,
-            headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' },
+            headers: {
+                'User-Agent': UA,
+                Accept: 'text/html,application/xhtml+xml',
+            },
             maxRedirects: 3,
-            validateStatus: s => s >= 200 && s < 400,
+            validateStatus: (s) => s >= 200 && s < 400,
         });
 
         const get = (prop) => {
-            const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i');
-            const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i');
-            return (html.match(re) || html.match(re2) || [])[1] || '';
+            const re1 = new RegExp(
+                `<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`,
+                'i'
+            );
+            const re2 = new RegExp(
+                `<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`,
+                'i'
+            );
+            return (html.match(re1) || html.match(re2) || [])[1] || '';
         };
 
-        const getTitle = () => {
+        const getTitleTag = () => {
             const t = html.match(/<title[^>]*>([^<]+)<\/title>/i);
             return t ? t[1].trim() : '';
         };
 
-        return {
-            title: get('og:title') || getTitle() || 'Sans titre',
-            description: get('og:description') || get('description') || '',
+        const result = {
+            title: get('og:title') || get('twitter:title') || getTitleTag() || 'Sans titre',
+            description:
+                get('og:description') || get('twitter:description') || get('description') || '',
             image: get('og:image') || get('twitter:image') || '',
             siteName: get('og:site_name') || '',
         };
+
+        // Only return if we have at least a title or image
+        if (!result.title && !result.image) return null;
+        return result;
     } catch (err) {
-        console.warn(`⚠️ OG scrape failed for ${url}: ${err.message}`);
+        console.warn(`⚠️ news: OG scrape failed for ${url} → ${err.message}`);
         return null;
     }
 }
 
+/**
+ * Download a thumbnail as buffer.
+ */
 async function downloadThumb(url) {
     if (!url || !isValidUrl(url)) return null;
     try {
         const res = await axios.get(url, {
             responseType: 'arraybuffer',
             timeout: 15000,
-            maxContentLength: 5 * 1024 * 1024,
-            headers: { 'User-Agent': UA, 'Referer': new URL(url).origin },
+            maxContentLength: MAX_THUMB_BYTES,
+            headers: {
+                'User-Agent': UA,
+                Referer: new URL(url).origin,
+                Accept: 'image/*',
+            },
         });
         const buf = Buffer.from(res.data);
         return buf.length > 100 ? buf : null;
-    } catch { return null; }
-}
-
-function domainOf(url) {
-    try { return new URL(url).hostname.replace(/^www\./, ''); }
-    catch { return ''; }
+    } catch (err) {
+        console.warn(`⚠️ news: thumb download failed → ${err.message}`);
+        return null;
+    }
 }
 
 // ═══════════════════════════════════════
@@ -123,7 +195,7 @@ module.exports = {
     async execute({ sock, msg, args, jid }) {
         const input = args.join(' ').trim();
 
-        // ─── Sans argument → aide + exemple ───
+        // ─── Sans argument → aide ───
         if (!input) {
             return sock.sendMessage(jid, {
                 text:
@@ -132,8 +204,9 @@ module.exports = {
                     '.news <url or topic>\n\n' +
                     '✨ *Examples:*\n' +
                     '.news https://www.bbc.com/news\n' +
-                    '.news tech\n\n' +
-                    '💡 Displays the first 3 articles as WhatsApp link previews.',
+                    '.news tech\n' +
+                    '.news football\n\n' +
+                    '💡 Displays the first 3 articles with WhatsApp-style previews.',
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
@@ -141,7 +214,7 @@ module.exports = {
         try { await sock.sendMessage(jid, { react: { text: '📰', key: msg.key } }); } catch (_) {}
 
         // ═══════════════════
-        // CAS 1 : L'input est une URL → scrape OG directement
+        // CAS 1 : URL → link preview direct
         // ═══════════════════
         if (isValidUrl(input)) {
             const og = await scrapeOG(input);
@@ -172,17 +245,11 @@ module.exports = {
         }
 
         // ═══════════════════
-        // CAS 2 : L'input est un thème → API news
+        // CAS 2 : Topic → news API
         // ═══════════════════
         let articles;
         try {
-            const { data } = await axios.get(
-                `${NEWS_API}?q=${encodeURIComponent(input)}`,
-                { timeout: API_TIMEOUT }
-            );
-
-            articles = extractArticles(data);
-            if (articles.length === 0) throw new Error('No articles returned');
+            articles = await fetchNews(input);
         } catch (err) {
             console.error('❌ news API error:', err.message);
             try { await sock.sendMessage(jid, { react: { text: '❌', key: msg.key } }); } catch (_) {}
@@ -190,40 +257,47 @@ module.exports = {
                 text:
                     '❌ *Failed to fetch news*\n\n' +
                     `${err.message}\n\n` +
-                    '⚡ Try again or use a direct URL: .news https://...',
+                    '⚡ Try again, or use a direct URL: .news https://...',
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
 
+        // ─── Les 3 premiers uniquement ───
         const selected = articles.slice(0, MAX_ARTICLES);
 
-        // ─── Envoi séquentiel avec petit délai ───
+        // ─── Envoi séquentiel ───
         for (let i = 0; i < selected.length; i++) {
             const art = selected[i];
 
-            // Si l'API ne fournit pas d'image, tenter un scrape OG
-            if (!art.image) {
+            // Enrichir avec OG si l'API n'a pas fourni d'image/description
+            if (!art.image || !art.description) {
                 const og = await scrapeOG(art.url);
                 if (og) {
                     art.image = art.image || og.image;
                     art.description = art.description || og.description;
-                    art.title = art.title === 'Untitled' ? og.title : art.title;
+                    if (!art.title || art.title === 'Untitled') art.title = og.title;
                 }
             }
 
             const thumb = await downloadThumb(art.image);
 
-            await sendPreview(sock, jid, msg, {
-                url: art.url,
-                title: art.title,
-                body: art.description || `Source: ${domainOf(art.url)}`,
-                source: art.source || domainOf(art.url),
-                thumbnail: thumb,
-            }, i === 0);
+            await sendPreview(
+                sock,
+                jid,
+                msg,
+                {
+                    url: art.url,
+                    title: art.title || 'Untitled',
+                    body: art.description || `Source: ${domainOf(art.url)}`,
+                    source: art.source || domainOf(art.url),
+                    thumbnail: thumb,
+                },
+                i === 0 // quote seulement la première
+            );
 
-            // délai entre les cartes
+            // Délai entre les cartes pour ne pas saturer WhatsApp
             if (i < selected.length - 1) {
-                await new Promise(r => setTimeout(r, 1200));
+                await sleep(1200);
             }
         }
 
@@ -232,47 +306,66 @@ module.exports = {
 };
 
 // ═══════════════════════════════════════
-// SEND PREVIEW CARD
+// SEND PREVIEW CARD (WhatsApp-style)
 // ═══════════════════════════════════════
 
 async function sendPreview(sock, jid, msg, { url, title, body, source, thumbnail }, quote = true) {
-    const text = `📰 *${title}*\n\n` +
+    const opts = quote ? { quoted: msg } : undefined;
+
+    const text =
+        `📰 *${title}*\n\n` +
         (body ? `${body.substring(0, 250)}${body.length > 250 ? '…' : ''}\n\n` : '') +
         `🔗 ${url}`;
 
+    // ─── externalAdReply DOIT être dans contextInfo ───
     const externalAdReply = {
-        title: title.substring(0, 120),
+        title: (title || '').substring(0, 120),
         body: (body || source || '').substring(0, 200),
-        url,
+        mediaType: thumbnail ? 1 : 0,
         sourceUrl: url,
-        mediaType: thumbnail ? 1 : 0, // 1 = image, 0 = none
         thumbnail: thumbnail || undefined,
-        renderLargerThumbnail: true,
+        renderLargerThumbnail: !!thumbnail,
         showAdAttribution: false,
     };
 
+    // ─── Try 1 : preview card (WhatsApp-style header) ───
     try {
         await sock.sendMessage(jid, {
             text,
-            externalAdReply,
-            contextInfo: STYLE,
-        }, quote ? { quoted: msg } : undefined);
+            contextInfo: {
+                ...STYLE,
+                externalAdReply,
+            },
+        }, opts);
+        console.log(`✅ news: preview sent → ${url}`);
+        return;
     } catch (err) {
-        console.warn('⚠️ externalAdReply send failed, falling back to plain text:', err.message);
+        console.warn(`⚠️ news: preview failed → ${err.message} — falling back`);
+    }
 
-        // Fallback : texte + image séparée si thumbnail existe
+    // ─── Try 2 : image + caption (si image dispo) ───
+    if (thumbnail) {
         try {
-            if (thumbnail) {
-                await sock.sendMessage(jid, {
-                    image: thumbnail,
-                    caption: text,
-                    contextInfo: STYLE,
-                }, quote ? { quoted: msg } : undefined);
-            } else {
-                await sock.sendMessage(jid, { text, contextInfo: STYLE }, quote ? { quoted: msg } : undefined);
-            }
-        } catch (fallbackErr) {
-            console.error('❌ news fallback send error:', fallbackErr.message);
+            await sock.sendMessage(jid, {
+                image: thumbnail,
+                caption: text,
+                contextInfo: STYLE,
+            }, opts);
+            console.log(`✅ news: image+caption sent → ${url}`);
+            return;
+        } catch (err) {
+            console.warn(`⚠️ news: image+caption failed → ${err.message}`);
         }
+    }
+
+    // ─── Try 3 : texte seul ───
+    try {
+        await sock.sendMessage(jid, {
+            text,
+            contextInfo: STYLE,
+        }, opts);
+        console.log(`✅ news: text-only sent → ${url}`);
+    } catch (err) {
+        console.error(`❌ news: all send attempts failed → ${err.message}`);
     }
 }
