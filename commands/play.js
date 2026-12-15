@@ -200,12 +200,12 @@ const DOWNLOAD_APIS = [
         name: 'NexRay YTPlay',
         fn: async (url) => {
             const { data } = await axios.get(
-                `https://api.nexray.eu.cc/downloader/ytplay?q=${encodeURIComponent(url)}`,
+                `https://api.nexray.eu.cc/downloader/ytmp3?url=${encodeURIComponent(url)}`,
                 { timeout: 40000 }
             );
             const r = data?.result || {};
             return {
-                downloadUrl: r.download_url || '',
+                downloadUrl: r.url || '',
                 title: r.title || '',
                 artist: r.channel || '',
                 thumbnail: r.thumbnail || '',
@@ -265,12 +265,12 @@ const DOWNLOAD_APIS = [
         name: 'NexRay YTMP3',
         fn: async (url) => {
             const { data } = await axios.get(
-                `https://api.nexray.eu.cc/downloader/ytmp3?url=${encodeURIComponent(url)}`,
+                `https://api.nexray.eu.cc/downloader/aio?url=${encodeURIComponent(url)}`,
                 { timeout: 40000 }
             );
             const r = data?.result || {};
             return {
-                downloadUrl: r.download_url || '',
+                downloadUrl: r.url || '',
                 title: r.title || '',
                 artist: r.channel || '',
                 thumbnail: r.thumbnail || '',
