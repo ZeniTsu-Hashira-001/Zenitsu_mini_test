@@ -6,7 +6,7 @@ const { spawn } = require('child_process');
 // CONFIG
 // ═══════════════════════════════════════
 
-const API_BASE = 'https://apis.davidcyriltech.my.id/download/aiov2?url=';
+const API_BASE = 'https://apis.davidcyriltech.my.id/download/aiov2?url=' || 'https://api.nexray.eu.cc/downloader/aio?url=';
 const MAX_SIZE_MB = 60;
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 
