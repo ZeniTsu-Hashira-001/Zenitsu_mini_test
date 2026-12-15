@@ -26,8 +26,6 @@ const LYRICS_APIS = [
             title: data?.result?.title || data?.title || '',
             artist: data?.result?.artist || data?.artist || '',
             lyrics: data?.result?.lyrics || data?.lyrics || '',
-            image: data?.result?.image || data?.image || '',
-            link: data?.result?.link || data?.link || '',
             source: 'Sylphy',
         }),
     },
