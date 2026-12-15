@@ -216,10 +216,25 @@ const DOWNLOAD_APIS = [
         },
     },
     {
+        name: 'Sylphy V1 ultra',
+        fn: async (url) => {
+            const { data } = await axios.get(
+                `https://sylphyy.xyz/download/ytdl?url=${encodeURIComponent(url)}&mode=mp3&api_key=sylph-ebe16eb2`,
+                { timeout: 40000 }
+            );
+            const r = data?.result || {};
+            return {
+                downloadUrl: r.dl_url || '',
+                title: r.title || '',
+                thumbnail: r.thumb || '',
+            };
+        },
+    },
+    {
         name: 'Sylphy V1',
         fn: async (url) => {
             const { data } = await axios.get(
-                `https://sylphyy.xyz/download/ytmp3?url=${encodeURIComponent(url)}`,
+                `https://sylphyy.xyz/download/ytmp3?url=${encodeURIComponent(url)}&api_key=sylph-ebe16eb2`,
                 { timeout: 40000 }
             );
             const r = data?.result || {};
