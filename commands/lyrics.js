@@ -20,6 +20,18 @@ const LYRICS_APIS = [
         }),
     },
     {
+        name: 'Sylphy Uwu',
+        url: (query) => `https://sylphyy.xyz/search/lyrics?title=${encodeURIComponet(query)}`,
+        extract: (data) => ({
+            title: data?.result?.title || data?.title || '',
+            artist: data?.result?.artist || data?.artist || '',
+            lyrics: data?.result?.lyrics || data?.lyrics || '',
+            image: data?.result?.image || data?.image || '',
+            link: data?.result?.link || data?.link || '',
+            source: 'Sylphy',
+        }),
+    },
+    {
         name: 'Prince Tech Lyrics v2',
         url: (query) => `https://api.princetechn.com/api/search/lyricsv2?apikey=prince&query=${encodeURIComponent(query)}`,
         extract: (data) => ({
