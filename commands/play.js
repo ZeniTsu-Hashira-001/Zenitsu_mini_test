@@ -216,6 +216,21 @@ const DOWNLOAD_APIS = [
         },
     },
     {
+        name: 'Sylphy V1',
+        fn: async (url) => {
+            const { data } = await axios.get(
+                `https://sylphyy.xyz/download/ytmp3?url=${encodeURIComponent(url)}`,
+                { timeout: 40000 }
+            );
+            const r = data?.result || {};
+            return {
+                downloadUrl: r.dl_url || '',
+                title: r.title || '',
+                artist: r.author || '',
+            };
+        },
+    },
+    {
         name: 'NeoSoft',
         fn: async (url) => {
             const { data } = await axios.get(
