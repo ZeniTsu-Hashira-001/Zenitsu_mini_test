@@ -68,6 +68,16 @@ const APIS = [
         timeout: 50000,
     },
     {
+        name: 'Neosoft best',
+        url: (q) => `https://api.neosoft.best/api/ai/gemini?text=${encodeURIComponent(q)}`,
+        timeout: 50000,
+    },
+    {
+        name: 'Nexray',
+        url: (q) => `https://api.nexray.eu.cc/ai/gemini?text=${encodeURIComponent(q)}}`,
+        timeout: 50000,
+    },
+    {
         name: 'DavidCyril GPT-3',
         url: (q) => `https://apis.davidcyriltech.my.id/ai/gpt3?text=${encodeURIComponent(q)}`,
         timeout: 40000,
