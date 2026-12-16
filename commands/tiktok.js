@@ -1,10 +1,10 @@
-// ./commands/tiktok.js
-
+//commands/tiktok.js
 const axios = require('axios');
 
 // ═══════════════════════════════════════
 // STYLE CYBERNOVA
 // ═══════════════════════════════════════
+
 const STYLE = {
     forwardingScore: 540,
     isForwarded: true,
@@ -16,306 +16,164 @@ const STYLE = {
 };
 
 // ═══════════════════════════════════════
-// USER AGENT PROFESSIONNEL
+// USER-AGENT
 // ═══════════════════════════════════════
 
-function generateUserAgent() {
-    const browsers = [
-        { name: 'Chrome', version: '125.0.0.0', engine: 'AppleWebKit/537.36' },
-        { name: 'Chrome', version: '124.0.0.0', engine: 'AppleWebKit/537.36' },
-        { name: 'Firefox', version: '126.0', engine: 'Gecko/20100101' },
-        { name: 'Edge', version: '125.0.0.0', engine: 'AppleWebKit/537.36' },
-    ];
-    const os = [
-        'Windows NT 10.0; Win64; x64',
-        'Windows NT 11.0; Win64; x64',
-        'Macintosh; Intel Mac OS X 10_15_7',
-        'X11; Linux x86_64',
-    ];
-    
-    const browser = browsers[Math.floor(Math.random() * browsers.length)];
-    const platform = os[Math.floor(Math.random() * os.length)];
-    
-    if (browser.name === 'Firefox') {
-        return `Mozilla/5.0 (${platform}; rv:${browser.version}) Gecko/20100101 Firefox/${browser.version}`;
-    }
-    
-    return `Mozilla/5.0 (${platform}) ${browser.engine} (KHTML, like Gecko) ${browser.name}/${browser.version} Safari/${browser.engine}`;
-}
-
-function getHeaders(referer = 'https://www.tiktok.com/') {
-    return {
-        'User-Agent': generateUserAgent(),
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9,fr-FR;q=0.8,fr;q=0.7',
-        'Accept-Encoding': 'gzip, deflate, br',
-        'Referer': referer,
-        'Cache-Control': 'no-cache',
-        'Pragma': 'no-cache',
-    };
-}
+const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 // ═══════════════════════════════════════
-// FONCTIONS UTILITAIRES
+// HELPERS
 // ═══════════════════════════════════════
 
 function formatNumber(num) {
     if (!num) return '0';
-    if (typeof num === 'string') num = parseInt(num) || 0;
-    if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
-    if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+    if (typeof num === 'string') num = parseInt(num, 10) || 0;
+    if (num >= 1_000_000) return (num / 1_000_000).toFixed(1) + 'M';
+    if (num >= 1_000) return (num / 1_000).toFixed(1) + 'K';
     return num.toString();
 }
 
 function formatDuration(seconds) {
     if (!seconds) return '0s';
-    const s = parseInt(seconds);
-    const min = Math.floor(s / 60);
-    const sec = s % 60;
-    return min > 0 ? `${min}m ${sec}s` : `${sec}s`;
+    const s = parseInt(seconds, 10);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m > 0 ? `${m}m ${r}s` : `${r}s`;
+}
+
+function formatSize(bytes) {
+    if (!bytes) return 'N/A';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function cleanFilename(s, fb = 'tiktok_music') {
+    if (!s || typeof s !== 'string') return fb;
+    return (
+        s
+            .replace(/[^a-zA-Z0-9_\-\s]/g, '')
+            .replace(/\s+/g, '_')
+            .substring(0, 60) || fb
+    );
 }
 
 function delay(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-async function downloadFile(url, timeout = 30000) {
-    try {
-        const response = await axios.get(url, {
-            responseType: 'arraybuffer',
-            timeout: timeout,
-            headers: getHeaders(),
-            maxRedirects: 5,
-        });
-        const buffer = Buffer.from(response.data);
-        if (!buffer || buffer.length < 1024) {
-            throw new Error('File too small or empty');
-        }
-        return buffer;
-    } catch (error) {
-        console.error(`❌ Download error ${url}: ${error.message}`);
-        throw error;
-    }
+    return new Promise((r) => setTimeout(r, ms));
 }
 
 // ═══════════════════════════════════════
-// APIs TIKTOK (fallbacks multiples et stables)
+// ROBUST DOWNLOAD
 // ═══════════════════════════════════════
 
-const TIKTOK_APIS = [
-    {
-        name: 'TikWM-Primary',
-        async fetch(url) {
-            const response = await axios.post('https://www.tikwm.com/api/', {
-                url: url,
-                count: 10,
-                cursor: 0,
-                web: 1,
-                hd: 1,
-            }, {
-                timeout: 30000,
+async function downloadBuffer(url, opts = {}) {
+    const {
+        timeout = 60000,
+        maxRetries = 2,
+        referer = 'https://www.tiktok.com/',
+    } = opts;
+
+    let lastErr = null;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+            const res = await axios.get(url, {
+                responseType: 'arraybuffer',
+                timeout,
+                maxRedirects: 5,
+                maxContentLength: 200 * 1024 * 1024,
                 headers: {
-                    'User-Agent': generateUserAgent(),
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'Accept': 'application/json',
+                    'User-Agent': UA,
+                    Accept: '*/*',
+                    'Accept-Language': 'en-US,en;q=0.9',
+                    Referer: referer,
                 },
             });
-            
-            const data = response.data?.data;
-            if (!data || (!data.play && !data.images)) throw new Error('Invalid response');
-            
-            return {
-                type: data.images && data.images.length > 0 ? 'images' : 'video',
-                title: data.title || 'No title',
-                author: data.author?.unique_id || 'Unknown',
-                authorName: data.author?.nickname || 'Unknown',
-                authorAvatar: data.author?.avatar || null,
-                likes: data.digg_count || 0,
-                comments: data.comment_count || 0,
-                shares: data.share_count || 0,
-                downloads: data.download_count || 0,
-                views: data.play_count || 0,
-                duration: data.duration || 0,
-                musicTitle: data.music_info?.title || 'Unknown music',
-                musicAuthor: data.music_info?.author || '',
-                musicUrl: data.music || null,
-                coverUrl: data.cover || null,
-                videoUrl: data.hdplay || data.play || null,
-                images: data.images || [],
-                noWatermark: !!data.hdplay,
-                size: data.size || 0,
-            };
-        },
-    },
-    {
-        name: 'TikTok-API',
-        async fetch(url) {
-            const apiUrl = `https://api.tikmate.app/api/v1/tiktok?url=${encodeURIComponent(url)}`;
-            const response = await axios.get(apiUrl, {
-                timeout: 30000,
-                headers: getHeaders('https://tikmate.app/'),
-            });
-            
-            const data = response.data;
-            if (!data?.video) throw new Error('Invalid response');
-            
-            return {
-                type: data.images && data.images.length > 0 ? 'images' : 'video',
-                title: data.description || 'No title',
-                author: data.author?.username || 'Unknown',
-                authorName: data.author?.name || 'Unknown',
-                authorAvatar: data.author?.avatar || null,
-                likes: data.likes || 0,
-                comments: data.comments || 0,
-                shares: data.shares || 0,
-                downloads: data.downloads || 0,
-                views: data.views || 0,
-                duration: data.duration || 0,
-                musicTitle: data.music?.title || 'Unknown music',
-                musicAuthor: data.music?.author || '',
-                musicUrl: data.music?.url || null,
-                coverUrl: data.cover || null,
-                videoUrl: data.video || data.video_hd || null,
-                images: data.images || [],
-                noWatermark: !!data.video_hd,
-                size: data.size || 0,
-            };
-        },
-    },
-    {
-        name: 'DLPanda-Stable',
-        async fetch(url) {
-            const apiUrl = `https://api.dlpanda.com/v1/tiktok?url=${encodeURIComponent(url)}`;
-            const response = await axios.get(apiUrl, {
-                timeout: 30000,
-                headers: getHeaders('https://dlpanda.com/'),
-            });
-            
-            const data = response.data?.data;
-            if (!data || (!data.video && !data.images)) throw new Error('Invalid response');
-            
-            return {
-                type: data.images && data.images.length > 0 ? 'images' : 'video',
-                title: data.title || 'No title',
-                author: data.author?.username || 'Unknown',
-                authorName: data.author?.name || 'Unknown',
-                authorAvatar: data.author?.avatar || null,
-                likes: data.likes || 0,
-                comments: data.comments || 0,
-                shares: data.shares || 0,
-                downloads: data.downloads || 0,
-                views: data.views || 0,
-                duration: data.duration || 0,
-                musicTitle: data.music?.title || 'Unknown music',
-                musicAuthor: data.music?.author || '',
-                musicUrl: data.music?.url || null,
-                coverUrl: data.cover || null,
-                videoUrl: data.video || data.video_hd || null,
-                images: data.images || [],
-                noWatermark: !!data.video_hd,
-                size: data.size || 0,
-            };
-        },
-    },
-    {
-        name: 'Cobalt-Stable',
-        async fetch(url) {
-            const response = await axios.post('https://api.cobalt.tools/api/json', {
-                url: url,
-                videoQuality: 'max',
-                audioFormat: 'mp3',
-                filenameStyle: 'basic',
-            }, {
-                timeout: 30000,
-                headers: {
-                    'User-Agent': generateUserAgent(),
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                },
-            });
-            
-            const data = response.data;
-            if (!data?.url) throw new Error('Invalid response');
-            
-            return {
-                type: 'video',
-                title: data.title || 'No title',
-                author: 'Unknown',
-                authorName: 'Unknown',
-                authorAvatar: null,
-                likes: 0,
-                comments: 0,
-                shares: 0,
-                downloads: 0,
-                views: 0,
-                duration: 0,
-                musicTitle: 'Unknown music',
-                musicAuthor: '',
-                musicUrl: null,
-                coverUrl: null,
-                videoUrl: data.url || null,
-                images: [],
-                noWatermark: true,
-                size: 0,
-            };
-        },
-    },
-];
 
-// ═══════════════════════════════════════
-// EXTRACTION DIRECTE (Fallback ultime)
-// ═══════════════════════════════════════
-
-async function extractDirectFromTikTok(url) {
-    try {
-        // Essayer d'extraire les données directement de la page TikTok
-        const response = await axios.get(url, {
-            timeout: 30000,
-            headers: getHeaders(),
-            maxRedirects: 5,
-        });
-        
-        const html = response.data;
-        
-        // Chercher le JSON intégré dans la page
-        const jsonMatch = html.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application\/json">(.*?)<\/script>/s);
-        if (jsonMatch) {
-            const jsonData = JSON.parse(jsonMatch[1]);
-            const videoData = jsonData?.__DEFAULT_SCOPE__?.['webapp.video-detail']?.itemInfo?.itemStruct;
-            
-            if (videoData) {
-                return {
-                    type: videoData.imagePost ? 'images' : 'video',
-                    title: videoData.desc || 'No title',
-                    author: videoData.author?.uniqueId || 'Unknown',
-                    authorName: videoData.author?.nickname || 'Unknown',
-                    authorAvatar: videoData.author?.avatarLarger || null,
-                    likes: videoData.stats?.diggCount || 0,
-                    comments: videoData.stats?.commentCount || 0,
-                    shares: videoData.stats?.shareCount || 0,
-                    downloads: videoData.stats?.downloadCount || 0,
-                    views: videoData.stats?.playCount || 0,
-                    duration: videoData.video?.duration || 0,
-                    musicTitle: videoData.music?.title || 'Unknown music',
-                    musicAuthor: videoData.music?.authorName || '',
-                    musicUrl: videoData.music?.playUrl || null,
-                    coverUrl: videoData.video?.cover || null,
-                    videoUrl: videoData.video?.playAddr || null,
-                    images: videoData.imagePost?.images?.map(img => img.imageURL?.urlList?.[0])?.filter(Boolean) || [],
-                    noWatermark: true,
-                    size: 0,
-                };
+            const buffer = Buffer.from(res.data);
+            if (!buffer || buffer.length < 1024) {
+                throw new Error('File too small or empty');
             }
+            return buffer;
+        } catch (err) {
+            lastErr = err;
+            console.warn(`⚠️ download attempt ${attempt}/${maxRetries} failed: ${err.message}`);
+            if (attempt < maxRetries) await delay(1000);
         }
-        throw new Error('No data extracted');
-    } catch (error) {
-        console.error('❌ Direct extraction error:', error.message);
-        throw error;
     }
+
+    throw lastErr || new Error('Download failed');
 }
 
 // ═══════════════════════════════════════
-// COMMAND PRINCIPALE
+// TIKWM API
+// ═══════════════════════════════════════
+
+async function fetchTikWM(url) {
+    const res = await axios.post(
+        'https://www.tikwm.com/api/',
+        new URLSearchParams({
+            url,
+            count: '10',
+            cursor: '0',
+            web: '1',
+            hd: '1',
+        }).toString(),
+        {
+            timeout: 30000,
+            headers: {
+                'User-Agent': UA,
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+            },
+        }
+    );
+
+    const d = res.data?.data;
+    if (!d) throw new Error('TikWM: no data returned');
+
+    const isImage = Array.isArray(d.images) && d.images.length > 0;
+
+    return {
+        type: isImage ? 'images' : 'video',
+        title: d.title || 'No title',
+        author: d.author?.unique_id || 'Unknown',
+        authorName: d.author?.nickname || 'Unknown',
+        authorAvatar: d.author?.avatar || null,
+
+        // Stats
+        likes: d.digg_count || 0,
+        comments: d.comment_count || 0,
+        shares: d.share_count || 0,
+        downloads: d.download_count || 0,
+        collects: d.collect_count || 0,
+        views: d.play_count || 0,
+
+        duration: d.duration || 0,
+        size: d.size || 0,
+
+        // Music
+        musicTitle: d.music_info?.title || 'Unknown music',
+        musicAuthor: d.music_info?.author || '',
+        musicUrl: d.music || d.music_info?.play || null,
+
+        // Cover
+        coverUrl: d.cover || d.origin_cover || null,
+
+        // Video candidates
+        videoUrlHD: d.hdplay || null,
+        videoUrl: d.play || null,
+        videoUrlWM: d.wmplay || null,
+
+        // Photo carousel
+        images: d.images || [],
+    };
+}
+
+// ═══════════════════════════════════════
+// COMMAND
 // ═══════════════════════════════════════
 
 module.exports = {
@@ -328,217 +186,232 @@ module.exports = {
         const from = jid || msg?.key?.remoteJid;
         const url = args[0];
 
-        if (!from) {
-            console.error('❌ JID not available');
-            return;
-        }
+        if (!from) return;
 
-        // Check URL
-        if (!url || !url.includes('tiktok.com')) {
-            if (msg?.key) {
-                await sock.sendMessage(from, { react: { text: "❓", key: msg.key } });
-            }
+        if (!url || !/tiktok\.com/i.test(url)) {
+            if (msg?.key) await sock.sendMessage(from, { react: { text: '❓', key: msg.key } }).catch(() => {});
             return sock.sendMessage(from, {
-                text: '❌ *Usage:*\n`.tiktok [TikTok link]`\n\n*Examples:*\n`.tiktok https://vm.tiktok.com/xxxxx`\n`.tiktok https://www.tiktok.com/@user/video/123456`',
+                text:
+                    '❌ *Usage:*\n`.tiktok [TikTok link]`\n\n' +
+                    '*Examples:*\n' +
+                    '`.tiktok https://vm.tiktok.com/xxxxx`\n' +
+                    '`.tiktok https://www.tiktok.com/@user/video/123456`',
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
 
-        // Loading reaction
-        if (msg?.key) {
-            await sock.sendMessage(from, { react: { text: "⏳", key: msg.key } });
-        }
+        if (msg?.key) await sock.sendMessage(from, { react: { text: '⏳', key: msg.key } }).catch(() => {});
 
         try {
-            // Try each API
-            let tiktokData = null;
-            let usedApi = '';
-
-            for (const api of TIKTOK_APIS) {
-                try {
-                    console.log(`🎯 Trying API: ${api.name}`);
-                    tiktokData = await api.fetch(url);
-                    if (tiktokData && (tiktokData.videoUrl || tiktokData.images.length > 0)) {
-                        usedApi = api.name;
-                        console.log(`✅ API successful: ${api.name}`);
-                        break;
-                    }
-                } catch (err) {
-                    console.log(`⚠️ ${api.name} failed: ${err.message}`);
-                }
+            // ─── 1. Fetch metadata ───
+            const data = await fetchTikWM(url);
+            if (!data.videoUrl && data.images.length === 0) {
+                throw new Error('No downloadable media found');
             }
 
-            // Fallback: direct extraction
-            if (!tiktokData || (!tiktokData.videoUrl && tiktokData.images.length === 0)) {
-                console.log('🎯 Trying direct extraction...');
-                tiktokData = await extractDirectFromTikTok(url);
-                usedApi = 'Direct Extraction';
-            }
-
-            if (!tiktokData || (!tiktokData.videoUrl && tiktokData.images.length === 0)) {
-                throw new Error('All TikTok APIs unavailable');
-            }
-
-            // Info caption
+            // ─── 2. Build caption ───
             const caption = `╭━━━━❲ *TIKTOK DOWNLOAD* ❳━━━━╮
 ┃
 ┃  🎵 *Title:*
-┃  ${tiktokData.title?.substring(0, 80) || 'No title'}
+┃  ${(data.title || 'No title').substring(0, 100)}
 ┃
 ┃  👤 *Author:*
-┃  @${tiktokData.author}
+┃  @${data.author} (${data.authorName})
 ┃
 ┃  📊 *Statistics:*
-┃  • ❤️ Likes: ${formatNumber(tiktokData.likes)}
-┃  • 💬 Comments: ${formatNumber(tiktokData.comments)}
-┃  • 👁️ Views: ${formatNumber(tiktokData.views)}
-┃  • 🔄 Shares: ${formatNumber(tiktokData.shares)}
-┃  • 📥 Downloads: ${formatNumber(tiktokData.downloads)}
+┃  • ❤️ Likes: ${formatNumber(data.likes)}
+┃  • 💬 Comments: ${formatNumber(data.comments)}
+┃  • 👁️ Views: ${formatNumber(data.views)}
+┃  • 🔄 Shares: ${formatNumber(data.shares)}
+┃  • 📥 Downloads: ${formatNumber(data.downloads)}
+┃  • 🔖 Saves: ${formatNumber(data.collects)}
 ┃
-┃  ⏱️ *Duration:* ${formatDuration(tiktokData.duration)}
-┃  🎶 *Music:*
-┃  ${tiktokData.musicTitle?.substring(0, 50) || 'Unknown'}
+┃  ⏱️ *Duration:* ${formatDuration(data.duration)}
+┃  🎶 *Music:* ${(data.musicTitle || 'Unknown').substring(0, 50)}
+┃  🎤 *Artist:* ${data.musicAuthor || 'Unknown'}
 ┃
-┃  📁 *Type:* ${tiktokData.type === 'images' ? 'Photos (Carousel)' : 'Video'}
-┃  💧 *Watermark:* ${tiktokData.noWatermark ? 'Without' : 'With'}
-┃  🔧 *API:* ${usedApi}
+┃  📁 *Type:* ${data.type === 'images' ? `Photos (${data.images.length})` : 'Video'}
+┃  📦 *Size:* ${formatSize(data.size)}
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯
 
-_⚡ Maximum quality • Without watermark_
-_©CybernovA_`;
+_⚡ Maximum quality • No watermark • ©CybernovA_`;
 
-            // Send thumbnail
-            if (tiktokData.coverUrl) {
+            // ─── 3. Send cover + full info ───
+            let coverSent = false;
+            if (data.coverUrl) {
                 try {
-                    const coverBuffer = await downloadFile(tiktokData.coverUrl, 15000);
+                    const coverBuffer = await downloadBuffer(data.coverUrl, {
+                        timeout: 15000,
+                        maxRetries: 1,
+                    });
                     await sock.sendMessage(from, {
                         image: coverBuffer,
-                        caption: caption,
+                        caption,
                         contextInfo: STYLE,
                     }, { quoted: msg });
+                    coverSent = true;
                 } catch (err) {
-                    console.log('⚠️ Thumbnail failed:', err.message);
-                    await sock.sendMessage(from, {
-                        text: caption,
-                        contextInfo: STYLE,
-                    }, { quoted: msg });
+                    console.warn('⚠️ cover download failed:', err.message);
                 }
-            } else {
+            }
+            if (!coverSent) {
                 await sock.sendMessage(from, {
                     text: caption,
                     contextInfo: STYLE,
                 }, { quoted: msg });
             }
 
-            await delay(1500);
+            await delay(1200);
 
-            // Handle photos
-            if (tiktokData.type === 'images' && tiktokData.images.length > 0) {
-                console.log(`📸 Sending ${tiktokData.images.length} photos...`);
-                
-                const imageBuffers = [];
-                const maxImages = Math.min(tiktokData.images.length, 10);
-                
+            // ─── 4. PHOTO CAROUSEL ───
+            if (data.type === 'images') {
+                const maxImages = Math.min(data.images.length, 10);
+                let sent = 0;
+
                 for (let i = 0; i < maxImages; i++) {
                     try {
-                        console.log(`📥 Downloading photo ${i + 1}/${maxImages}`);
-                        const imgBuffer = await downloadFile(tiktokData.images[i], 20000);
-                        imageBuffers.push(imgBuffer);
-                        await delay(500);
-                    } catch (err) {
-                        console.log(`⚠️ Photo ${i + 1} failed: ${err.message}`);
-                    }
-                }
-
-                if (imageBuffers.length > 0) {
-                    for (let i = 0; i < imageBuffers.length; i++) {
-                        await sock.sendMessage(from, {
-                            image: imageBuffers[i],
-                            caption: i === imageBuffers.length - 1
-                                ? `📸 *Photo ${i + 1}/${imageBuffers.length}*\n\n_©CybernovA_`
-                                : `📸 *Photo ${i + 1}/${imageBuffers.length}*`,
-                            contextInfo: STYLE,
+                        const imgBuf = await downloadBuffer(data.images[i], {
+                            timeout: 20000,
+                            maxRetries: 2,
                         });
+                        await sock.sendMessage(from, {
+                            image: imgBuf,
+                            caption: `📸 *Photo ${i + 1}/${maxImages}*`,
+                            contextInfo: STYLE,
+                        }, { quoted: i === 0 ? msg : undefined });
+                        sent++;
                         await delay(800);
+                    } catch (err) {
+                        console.warn(`⚠️ photo ${i + 1} failed:`, err.message);
                     }
                 }
-            }
-            // Handle video
-            else if (tiktokData.videoUrl) {
-                console.log('📹 Sending video...');
-                await sock.sendMessage(from, {
-                    video: { url: tiktokData.videoUrl },
-                    caption: `🎬 *TikTok Video*\n\n👤 @${tiktokData.author}\n🎵 ${tiktokData.musicTitle?.substring(0, 50) || 'Music'}\n⏱️ ${formatDuration(tiktokData.duration)}\n\n━━━━━━━━━━━━━━━\n_©CybernovA_`,
-                    mimetype: 'video/mp4',
-                    contextInfo: STYLE,
-                });
-                await delay(1000);
+                console.log(`✅ Sent ${sent}/${maxImages} photos`);
             }
 
-            // Send music separately
-            if (tiktokData.musicUrl) {
-                console.log('🎵 Sending music...');
+            // ─── 5. VIDEO (download → send, with multi-source fallback) ───
+            else {
+                const candidates = [
+                    { url: data.videoUrlHD, label: 'HD' },
+                    { url: data.videoUrl, label: 'No-Watermark' },
+                    { url: data.videoUrlWM, label: 'Watermark' },
+                ].filter((c) => c.url);
+
+                let videoBuffer = null;
+                let videoLabel = 'none';
+
+                for (const candidate of candidates) {
+                    try {
+                        console.log(`📥 Trying ${candidate.label} video...`);
+                        videoBuffer = await downloadBuffer(candidate.url, {
+                            timeout: 120000,
+                            maxRetries: 2,
+                        });
+                        videoLabel = candidate.label;
+                        console.log(
+                            `✅ ${candidate.label} video downloaded (${formatSize(videoBuffer.length)})`
+                        );
+                        break;
+                    } catch (err) {
+                        console.warn(`⚠️ ${candidate.label} failed: ${err.message}`);
+                    }
+                }
+
+                if (videoBuffer) {
+                    const videoCaption =
+                        `🎬 *TikTok Video (${videoLabel})*\n\n` +
+                        `👤 @${data.author}\n` +
+                        `🎵 ${(data.musicTitle || '').substring(0, 50)}\n` +
+                        `⏱️ ${formatDuration(data.duration)}\n` +
+                        `📦 ${formatSize(videoBuffer.length)}\n\n` +
+                        '_⚡ Zenitsu TikTok_';
+
+                    try {
+                        await sock.sendMessage(from, {
+                            video: videoBuffer,
+                            mimetype: 'video/mp4',
+                            caption: videoCaption,
+                            contextInfo: STYLE,
+                        }, { quoted: msg });
+                        console.log('✅ Video sent');
+                    } catch (sendErr) {
+                        console.warn('⚠️ video send failed, trying document:', sendErr.message);
+                        try {
+                            await sock.sendMessage(from, {
+                                document: videoBuffer,
+                                mimetype: 'video/mp4',
+                                fileName: `tiktok_${videoLabel.toLowerCase()}_${Date.now()}.mp4`,
+                                caption: videoCaption,
+                            }, { quoted: msg });
+                            console.log('✅ Video sent as document');
+                        } catch (docErr) {
+                            console.error('❌ video doc fallback failed:', docErr.message);
+                        }
+                    }
+                    await delay(1200);
+                } else {
+                    console.error('❌ All video sources failed');
+                    await sock.sendMessage(from, {
+                        text:
+                            '⚠️ *Video download failed*\n\n' +
+                            'All sources (HD, no-watermark, watermark) returned an error.\n' +
+                            '⚡ Music will still be attempted.',
+                        contextInfo: STYLE,
+                    }, { quoted: msg });
+                }
+            }
+
+            // ─── 6. MUSIC / AUDIO ───
+            if (data.musicUrl) {
                 try {
-                    const musicBuffer = await downloadFile(tiktokData.musicUrl, 30000);
+                    console.log('🎵 Downloading music...');
+                    const musicBuffer = await downloadBuffer(data.musicUrl, {
+                        timeout: 60000,
+                        maxRetries: 2,
+                    });
+
+                    const baseName = cleanFilename(data.musicTitle, 'tiktok_music');
+
                     await sock.sendMessage(from, {
                         audio: musicBuffer,
-                        mimetype: 'audio/mp4',
+                        mimetype: 'audio/mpeg',
                         ptt: false,
-                        caption: `🎵 *TikTok Music*\n\n🎶 Title: ${tiktokData.musicTitle}\n👤 Artist: ${tiktokData.musicAuthor || 'Unknown'}\n\n━━━━━━━━━━━━━━━\n_©CybernovA_`,
+                        fileName: `${baseName}.mp3`,
+                    }, { quoted: msg });
+
+                    // Info card for the music (audio messages don't show captions reliably)
+                    await sock.sendMessage(from, {
+                        text:
+                            '🎵 *TikTok Music*\n\n' +
+                            `🎶 *Title:* ${data.musicTitle}\n` +
+                            `👤 *Artist:* ${data.musicAuthor || 'Unknown'}\n` +
+                            `📦 *Size:* ${formatSize(musicBuffer.length)}\n\n` +
+                            '_⚡ Zenitsu TikTok_',
                         contextInfo: STYLE,
-                    });
+                    }, { quoted: msg });
+
+                    console.log('✅ Music sent');
                 } catch (err) {
-                    console.log('⚠️ Music not sent:', err.message);
+                    console.warn('⚠️ music not sent:', err.message);
                 }
             }
 
-            // Success reaction
+            // ─── 7. Final reaction ───
             if (msg?.key) {
-                await sock.sendMessage(from, { react: { text: "✅", key: msg.key } });
+                await sock.sendMessage(from, { react: { text: '✅', key: msg.key } }).catch(() => {});
             }
-
-            // Final confirmation
-            await delay(2000);
-            const finalMsg = `✅ *Download complete*\n\n` +
-                `📊 *Summary:*\n` +
-                `• Type: ${tiktokData.type === 'images' ? 'Photos' : 'Video'}\n` +
-                `• Duration: ${formatDuration(tiktokData.duration)}\n` +
-                `• Size: ${tiktokData.size ? (tiktokData.size / 1024 / 1024).toFixed(2) + ' MB' : 'Not specified'}\n` +
-                `• Views: ${formatNumber(tiktokData.views)}\n` +
-                `• Likes: ${formatNumber(tiktokData.likes)}\n\n` +
-                `_©CybernovA_`;
-
-            await sock.sendMessage(from, {
-                text: finalMsg,
-                contextInfo: STYLE,
-            }, { quoted: msg });
 
         } catch (err) {
             console.error('❌ TikTok error:', err.message);
-
             if (msg?.key) {
-                await sock.sendMessage(from, { react: { text: "💥", key: msg.key } });
+                await sock.sendMessage(from, { react: { text: '❌', key: msg.key } }).catch(() => {});
             }
-
-            let errorMsg = '❌ *TikTok Error*\n\n';
-
-            if (err.message.includes('timeout')) {
-                errorMsg += '⏰ *Timeout*\nThe server is taking too long to respond.\n\n_Try again in a few moments._';
-            } else if (err.message.includes('404') || err.message.includes('not found')) {
-                errorMsg += '🔍 *Video not found*\n\nCheck that the link is valid and the video is public.\n\n_Possible causes:_\n• Deleted video\n• Private account\n• Expired link';
-            } else if (err.message.includes('403') || err.message.includes('forbidden')) {
-                errorMsg += '🚫 *Access denied*\n\nThis video is not publicly accessible.';
-            } else if (err.message.includes('All TikTok APIs')) {
-                errorMsg += '🔧 *All services are unavailable*\n\n_Try again later._';
-            } else {
-                errorMsg += `💥 *Technical error*\n\n${err.message}\n\n_Try again later or with another link._`;
-            }
-
-            errorMsg += '\n\n━━━━━━━━━━━━━━━\n_©CybernovA_';
 
             await sock.sendMessage(from, {
-                text: errorMsg,
+                text:
+                    '❌ *TikTok Download Failed*\n\n' +
+                    `${err.message}\n\n` +
+                    '_⚡ Try again with another link._',
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
