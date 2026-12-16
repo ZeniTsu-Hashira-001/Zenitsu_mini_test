@@ -1,9 +1,9 @@
-//commands/tiktok.js
+'use strict';
+
 const axios = require('axios');
-const { fallbackRunner } = require('../utils/fallbackRunner');
 
 // ═══════════════════════════════════════
-// STYLE
+// STYLE CYBERNOVA
 // ═══════════════════════════════════════
 const STYLE = {
     forwardingScore: 540,
@@ -16,474 +16,573 @@ const STYLE = {
 };
 
 // ═══════════════════════════════════════
-// FULL BROWSER HEADERS (essentiels pour Cloudflare)
+// USER AGENT & HEADERS
 // ═══════════════════════════════════════
-function chromeHeaders(extra = {}) {
-    return {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-            '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Accept-Encoding': 'gzip, deflate, br',
-        'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'Referer': 'https://www.tikwm.com/',
-        'Origin': 'https://www.tikwm.com',
-        'Connection': 'keep-alive',
-        ...extra,
-    };
-}
-
-function iphoneHeaders() {
-    return {
-        'User-Agent':
-            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 ' +
-            '(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Referer': 'https://www.tikwm.com/',
-    };
-}
-
-// ═══════════════════════════════════════
-// HELPERS
-// ═══════════════════════════════════════
-function formatNumber(n) {
-    if (!n) return '0';
-    n = parseInt(n, 10) || 0;
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return n.toString();
-}
-function formatDuration(s) {
-    if (!s) return '0s';
-    const m = Math.floor(s / 60), r = s % 60;
-    return m > 0 ? `${m}m ${r}s` : `${r}s`;
-}
-function formatSize(b) {
-    if (!b) return 'N/A';
-    if (b < 1024) return `${b} B`;
-    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
-    return `${(b / 1048576).toFixed(2)} MB`;
-}
-function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-// ═══════════════════════════════════════
-// DOWNLOAD BUFFER (avec fallback proxy pour CDN TikTok)
-// ═══════════════════════════════════════
-async function downloadBuffer(url, opts = {}) {
-    const { timeout = 90000, referer = 'https://www.tikwm.com/' } = opts;
-
-    // ─── Tentative 1 : direct avec headers complets ───
-    try {
-        const res = await axios.get(url, {
-            responseType: 'arraybuffer',
-            timeout,
-            maxRedirects: 5,
-            maxContentLength: 200 * 1024 * 1024,
-            headers: {
-                'User-Agent':
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-                    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                'Accept': '*/*',
-                'Accept-Language': 'en-US,en;q=0.9',
-                'Referer': referer,
-                'Origin': 'https://www.tiktok.com',
-                'Range': 'bytes=0-',
-            },
-        });
-        const buf = Buffer.from(res.data);
-        if (buf.length < 1024) throw new Error('too small');
-        return buf;
-    } catch (err) {
-        console.warn(`⚠️ direct download failed: ${err.message}`);
-    }
-
-    // ─── Tentative 2 : via corsproxy.io ───
-    try {
-        const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(url)}`;
-        const res = await axios.get(proxyUrl, {
-            responseType: 'arraybuffer',
-            timeout,
-            maxContentLength: 200 * 1024 * 1024,
-            headers: { 'User-Agent': 'Mozilla/5.0' },
-        });
-        const buf = Buffer.from(res.data);
-        if (buf.length < 1024) throw new Error('proxy too small');
-        console.log('✅ downloaded via corsproxy');
-        return buf;
-    } catch (err) {
-        console.warn(`⚠️ corsproxy failed: ${err.message}`);
-    }
-
-    // ─── Tentative 3 : via allorigins ───
-    try {
-        const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
-        const res = await axios.get(proxyUrl, {
-            responseType: 'arraybuffer',
-            timeout,
-            maxContentLength: 200 * 1024 * 1024,
-        });
-        const buf = Buffer.from(res.data);
-        if (buf.length < 1024) throw new Error('allorigins too small');
-        console.log('✅ downloaded via allorigins');
-        return buf;
-    } catch (err) {
-        console.warn(`⚠️ allorigins failed: ${err.message}`);
-    }
-
-    throw new Error('All download methods failed (direct + proxies)');
-}
-
-// ═══════════════════════════════════════
-// TIKWM (multiple attempts internes)
-// ═══════════════════════════════════════
-async function fetchTikWM(url) {
-    const attempts = [
-        {
-            label: 'GET + full Chrome headers',
-            fn: () => axios.get('https://www.tikwm.com/api/', {
-                params: { url, hd: 1 },
-                timeout: 30000,
-                headers: chromeHeaders(),
-            }),
-        },
-        {
-            label: 'GET simple (query params inline)',
-            fn: () => axios.get(
-                `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`,
-                { timeout: 30000, headers: chromeHeaders() }
-            ),
-        },
-        {
-            label: 'GET iPhone UA',
-            fn: () => axios.get(
-                `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}`,
-                { timeout: 30000, headers: iphoneHeaders() }
-            ),
-        },
-        {
-            label: 'POST form-urlencoded',
-            fn: () => axios.post(
-                'https://www.tikwm.com/api/',
-                new URLSearchParams({ url, hd: '1' }).toString(),
-                {
-                    timeout: 30000,
-                    headers: chromeHeaders({
-                        'Content-Type': 'application/x-www-form-urlencoded',
-                    }),
-                }
-            ),
-        },
+function generateUserAgent() {
+    const browsers = [
+        { name: 'Chrome', version: '131.0.0.0', engine: 'AppleWebKit/537.36' },
+        { name: 'Chrome', version: '130.0.0.0', engine: 'AppleWebKit/537.36' },
+        { name: 'Edge', version: '131.0.0.0', engine: 'AppleWebKit/537.36' },
+        { name: 'Firefox', version: '132.0', engine: 'Gecko/20100101' },
+    ];
+    const platforms = [
+        'Windows NT 10.0; Win64; x64',
+        'X11; Linux x86_64',
+        'Macintosh; Intel Mac OS X 10_15_7',
     ];
 
-    for (const attempt of attempts) {
-        try {
-            console.log(`  ↪️ TikWM: ${attempt.label}`);
-            const res = await attempt.fn();
-            const d = res.data?.data;
-            if (!d) {
-                console.warn(`  ⚠️ TikWM no data (${attempt.label})`);
-                continue;
-            }
-            console.log(`  ✅ TikWM OK (${attempt.label})`);
-            return parseTikWM(d);
-        } catch (err) {
-            console.warn(`  ⚠️ TikWM ${attempt.label}: ${err.message}`);
-        }
+    const browser = browsers[Math.floor(Math.random() * browsers.length)];
+    const platform = platforms[Math.floor(Math.random() * platforms.length)];
+
+    if (browser.name === 'Firefox') {
+        return `Mozilla/5.0 (${platform}; rv:${browser.version}) Gecko/20100101 Firefox/${browser.version}`;
     }
-    throw new Error('TikWM: all attempts failed');
+    return `Mozilla/5.0 (${platform}) ${browser.engine} (KHTML, like Gecko) ${browser.name}/${browser.version} Safari/${browser.engine}`;
 }
 
-function parseTikWM(d) {
+function getHeaders(referer = 'https://www.tiktok.com/') {
     return {
-        type: d.images?.length ? 'images' : 'video',
-        title: d.title || 'No title',
-        author: d.author?.unique_id || 'Unknown',
-        authorName: d.author?.nickname || 'Unknown',
-        likes: d.digg_count || 0,
-        comments: d.comment_count || 0,
-        shares: d.share_count || 0,
-        downloads: d.download_count || 0,
-        collects: d.collect_count || 0,
-        views: d.play_count || 0,
-        duration: d.duration || 0,
-        size: d.size || 0,
-        musicTitle: d.music_info?.title || 'Unknown',
-        musicAuthor: d.music_info?.author || '',
-        musicUrl: d.music || d.music_info?.play || null,
-        coverUrl: d.cover || d.origin_cover || null,
-        videoUrlHD: d.hdplay || null,
-        videoUrl: d.play || null,
-        videoUrlWM: d.wmplay || null,
-        images: d.images || [],
+        'User-Agent': generateUserAgent(),
+        'Accept': '*/*',
+        'Accept-Language': 'en-US,en;q=0.9,fr;q=0.8',
+        'Referer': referer,
+        'Connection': 'keep-alive',
     };
 }
 
 // ═══════════════════════════════════════
-// ALTERNATE PROVIDERS
+// FONCTIONS UTILITAIRES
 // ═══════════════════════════════════════
+function formatNumber(num) {
+    const n = Number(num);
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + 'B';
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
+    if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
+    return String(n);
+}
 
-async function fetchTiklydown(url) {
-    const { data } = await axios.get(
-        `https://api.tiklydown.eu.org/api/download?url=${encodeURIComponent(url)}`,
-        { timeout: 25000, headers: chromeHeaders() }
-    );
-    const v = data?.video || data;
-    if (!v?.noWatermark && !v?.watermark) throw new Error('No video');
+function formatDuration(seconds) {
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s <= 0) return '0s';
+    const min = Math.floor(s / 60);
+    const sec = Math.floor(s % 60);
+    return min > 0 ? `${min}m ${sec}s` : `${sec}s`;
+}
+
+function formatSize(bytes) {
+    const b = Number(bytes);
+    if (!Number.isFinite(b) || b <= 0) return 'Unknown';
+    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + ' MB';
+    if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+    return `${b} B`;
+}
+
+function formatDate(unixSec) {
+    const ts = Number(unixSec);
+    if (!Number.isFinite(ts) || ts <= 0) return 'N/A';
+    return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+}
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isValidUrl(u) {
+    if (!u || typeof u !== 'string') return false;
+    try {
+        const parsed = new URL(u);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch (_) {
+        return false;
+    }
+}
+
+async function downloadBuffer(url, timeout = 45000, referer = 'https://www.tiktok.com/') {
+    if (!isValidUrl(url)) throw new Error('Invalid media URL');
+    const response = await axios.get(url, {
+        responseType: 'arraybuffer',
+        timeout,
+        headers: getHeaders(referer),
+        maxRedirects: 5,
+    });
+
+    const contentType = String(response.headers['content-type'] || '').toLowerCase();
+    const buffer = Buffer.from(response.data);
+
+    if (!buffer || buffer.length < 512) {
+        throw new Error('Downloaded file is empty or too small');
+    }
+    if (contentType.includes('text/html')) {
+        throw new Error('Received HTML instead of media file');
+    }
+
+    return buffer;
+}
+
+function normalizePayload(raw, apiName) {
+    const images = Array.isArray(raw.images)
+        ? raw.images.filter(isValidUrl)
+        : [];
+
+    const hdVideo = isValidUrl(raw.hdVideoUrl) ? raw.hdVideoUrl : null;
+    const noWmVideo = isValidUrl(raw.noWmVideoUrl) ? raw.noWmVideoUrl : null;
+    const wmVideo = isValidUrl(raw.wmVideoUrl) ? raw.wmVideoUrl : null;
+
+    const videoCandidates = [...new Set([hdVideo, noWmVideo, wmVideo].filter(Boolean))];
+    const hasVideo = videoCandidates.length > 0;
+    const hasImages = images.length > 0;
+
+    if (!hasVideo && !hasImages) {
+        throw new Error('No playable video or photo slides found in API response');
+    }
+
+    let watermarkLabel = 'Without Watermark';
+    if (hdVideo) watermarkLabel = 'HD Without Watermark';
+    else if (noWmVideo) watermarkLabel = 'No Watermark';
+    else if (wmVideo) watermarkLabel = 'With Watermark';
+
     return {
-        type: 'video',
-        title: data?.title || 'No title',
-        author: data?.author?.unique_id || 'Unknown',
-        authorName: data?.author?.name || 'Unknown',
-        likes: 0, comments: 0, shares: 0, downloads: 0, collects: 0,
-        views: 0, duration: 0, size: 0,
-        musicTitle: data?.music?.title || 'Unknown',
-        musicAuthor: data?.music?.author || '',
-        musicUrl: data?.music?.playUrl || null,
-        coverUrl: data?.video?.cover || null,
-        videoUrlHD: v.noWatermark || null,
-        videoUrl: v.noWatermark || null,
-        videoUrlWM: v.watermark || null,
-        images: [],
+        api: apiName,
+        type: hasImages ? 'images' : 'video',
+        id: raw.id || 'N/A',
+        region: raw.region || 'N/A',
+        createTime: raw.createTime || 0,
+        title: (raw.title || 'No title').trim(),
+        author: raw.author || 'Unknown',
+        authorName: raw.authorName || 'Unknown',
+        authorId: raw.authorId || 'N/A',
+        authorAvatar: isValidUrl(raw.authorAvatar) ? raw.authorAvatar : null,
+        likes: raw.likes ?? 0,
+        comments: raw.comments ?? 0,
+        shares: raw.shares ?? 0,
+        views: raw.views ?? 0,
+        downloads: raw.downloads ?? 0,
+        collects: raw.collects ?? 0,
+        duration: raw.duration ?? 0,
+        size: raw.size ?? 0,
+        wmSize: raw.wmSize ?? 0,
+        musicTitle: raw.musicTitle || 'Unknown music',
+        musicAuthor: raw.musicAuthor || 'Unknown',
+        musicOriginal: Boolean(raw.musicOriginal),
+        musicUrl: isValidUrl(raw.musicUrl) ? raw.musicUrl : null,
+        coverUrl: isValidUrl(raw.coverUrl) ? raw.coverUrl : null,
+        originCoverUrl: isValidUrl(raw.originCoverUrl) ? raw.originCoverUrl : null,
+        videoCandidates,
+        images,
+        watermarkLabel,
     };
 }
 
-async function fetchTikmate(url) {
-    const { data } = await axios.get(
-        `https://api.tikmate.app/api/v1/tiktok?url=${encodeURIComponent(url)}`,
-        { timeout: 25000, headers: chromeHeaders({ Referer: 'https://tikmate.app/' }) }
-    );
-    if (!data?.video) throw new Error('No video');
-    return {
-        type: data.images?.length ? 'images' : 'video',
-        title: data.description || 'No title',
-        author: data.author?.username || 'Unknown',
-        authorName: data.author?.name || 'Unknown',
-        likes: data.likes || 0, comments: data.comments || 0,
-        shares: data.shares || 0, downloads: data.downloads || 0,
-        collects: 0, views: data.views || 0,
-        duration: data.duration || 0, size: data.size || 0,
-        musicTitle: data.music?.title || 'Unknown',
-        musicAuthor: data.music?.author || '',
-        musicUrl: data.music?.url || null,
-        coverUrl: data.cover || null,
-        videoUrlHD: data.video_hd || null,
-        videoUrl: data.video || null,
-        videoUrlWM: null,
-        images: data.images || [],
-    };
-}
-
-async function fetchSSSTik(url) {
-    // ssstik.io passe par une session — on utilise leur endpoint public
-    const { data } = await axios.post(
-        'https://ssstik.io/abc?url=dl',
-        new URLSearchParams({ id: url, locale: 'en', tt: '' }).toString(),
-        {
-            timeout: 25000,
-            headers: chromeHeaders({
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Referer: 'https://ssstik.io/en-1',
-                Origin: 'https://ssstik.io',
-            }),
-        }
-    );
-    if (!data?.links?.length && !data?.video) throw new Error('No video');
-    return {
-        type: 'video',
-        title: data?.title || 'No title',
-        author: 'Unknown', authorName: 'Unknown',
-        likes: 0, comments: 0, shares: 0, downloads: 0, collects: 0, views: 0,
-        duration: 0, size: 0,
-        musicTitle: 'Unknown', musicAuthor: '', musicUrl: null,
-        coverUrl: data?.cover || null,
-        videoUrlHD: data?.links?.[0]?.url || null,
-        videoUrl: data?.links?.[0]?.url || data?.video || null,
-        videoUrlWM: null,
-        images: [],
-    };
-}
-
 // ═══════════════════════════════════════
-// META PROVIDERS (fallback chain)
+// SOURCES / APIs TIKTOK (avec vérification)
 // ═══════════════════════════════════════
+const TIKTOK_APIS = [
+    {
+        name: 'TikWM-API',
+        async fetch(url) {
+            const form = new URLSearchParams({
+                url,
+                count: '12',
+                cursor: '0',
+                web: '1',
+                hd: '1',
+            });
 
-const META_PROVIDERS = [
-    { name: 'TikWM',      fn: fetchTikWM },
-    { name: 'Tiklydown',  fn: fetchTiklydown },
-    { name: 'Tikmate',    fn: fetchTikmate },
-    { name: 'SSSTik',     fn: fetchSSSTik },
+            const response = await axios.post('https://www.tikwm.com/api/', form.toString(), {
+                timeout: 30000,
+                headers: {
+                    'User-Agent': generateUserAgent(),
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    'Accept': 'application/json, text/javascript, */*; q=0.01',
+                    'Origin': 'https://www.tikwm.com',
+                    'Referer': 'https://www.tikwm.com/',
+                },
+            });
+
+            if (typeof response.data !== 'object' || response.data === null) {
+                throw new Error('Non-JSON response from TikWM');
+            }
+            if (response.data.code !== 0 || !response.data.data) {
+                throw new Error(response.data.msg || 'TikWM returned unsuccessful status');
+            }
+
+            const d = response.data.data;
+            return normalizePayload({
+                id: d.id,
+                region: d.region,
+                createTime: d.create_time,
+                title: d.title,
+                author: d.author?.unique_id,
+                authorName: d.author?.nickname,
+                authorId: d.author?.id,
+                authorAvatar: d.author?.avatar,
+                likes: d.digg_count,
+                comments: d.comment_count,
+                shares: d.share_count,
+                views: d.play_count,
+                downloads: d.download_count,
+                collects: d.collect_count,
+                duration: d.duration,
+                size: d.size,
+                wmSize: d.wm_size,
+                musicTitle: d.music_info?.title,
+                musicAuthor: d.music_info?.author,
+                musicOriginal: d.music_info?.original,
+                musicUrl: d.music || d.music_info?.play,
+                coverUrl: d.cover,
+                originCoverUrl: d.origin_cover,
+                hdVideoUrl: d.hdplay,
+                noWmVideoUrl: d.play,
+                wmVideoUrl: d.wmplay,
+                images: d.images,
+            }, 'TikWM-API');
+        },
+    },
+    {
+        name: 'TikTokCDN-API',
+        async fetch(url) {
+            const endpoint = `https://api.tiktokv.eu/aweme/v1/feed/?aweme_id=${encodeURIComponent(extractAwemeId(url) || '')}`;
+            if (!extractAwemeId(url)) {
+                throw new Error('No numeric video ID found for TikTokCDN fallback');
+            }
+            const response = await axios.get(endpoint, {
+                timeout: 25000,
+                headers: getHeaders(),
+            });
+            const details = response.data?.aweme_list?.[0];
+            if (!details) throw new Error('Empty aweme_list');
+
+            const playAddr = details.video?.play_addr?.url_list?.[0];
+            const wmAddr = details.video?.download_addr?.url_list?.[0];
+            const imgList = details.image_post_info?.images?.map((i) => i.display_image?.url_list?.[0]);
+
+            return normalizePayload({
+                id: details.aweme_id,
+                region: details.region,
+                createTime: details.create_time,
+                title: details.desc,
+                author: details.author?.unique_id,
+                authorName: details.author?.nickname,
+                authorId: details.author?.uid,
+                authorAvatar: details.author?.avatar_thumb?.url_list?.[0],
+                likes: details.statistics?.digg_count,
+                comments: details.statistics?.comment_count,
+                shares: details.statistics?.share_count,
+                views: details.statistics?.play_count,
+                downloads: details.statistics?.download_count,
+                collects: details.statistics?.collect_count,
+                duration: Math.round((details.video?.duration || 0) / 1000),
+                musicTitle: details.music?.title,
+                musicAuthor: details.music?.author,
+                musicOriginal: details.music?.is_original,
+                musicUrl: details.music?.play_url?.url_list?.[0],
+                coverUrl: details.video?.cover?.url_list?.[0],
+                originCoverUrl: details.video?.origin_cover?.url_list?.[0],
+                noWmVideoUrl: playAddr,
+                wmVideoUrl: wmAddr,
+                images: imgList,
+            }, 'TikTokCDN-API');
+        },
+    },
+    {
+        name: 'Cobalt-API',
+        async fetch(url) {
+            const response = await axios.post('https://api.cobalt.tools/', {
+                url,
+                videoQuality: '1080',
+                audioFormat: 'mp3',
+            }, {
+                timeout: 30000,
+                headers: {
+                    'User-Agent': generateUserAgent(),
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+            });
+
+            const body = response.data;
+            if (!body || typeof body !== 'object') {
+                throw new Error('Invalid Cobalt JSON response');
+            }
+
+            const streamUrl = body.url || body.picker?.[0]?.url;
+            if (!streamUrl) {
+                throw new Error(body.text || body.error?.code || 'Cobalt returned no stream URL');
+            }
+
+            const pickerImages = Array.isArray(body.picker)
+                ? body.picker.filter((p) => p.type === 'photo' || p.type === 'image').map((p) => p.url)
+                : [];
+
+            return normalizePayload({
+                title: body.filename || 'TikTok Media',
+                noWmVideoUrl: pickerImages.length === 0 ? streamUrl : null,
+                images: pickerImages,
+            }, 'Cobalt-API');
+        },
+    },
 ];
 
-// ═══════════════════════════════════════
-// COMMAND
-// ═══════════════════════════════════════
+function extractAwemeId(url) {
+    const match = String(url).match(/(?:video|photo)\/(\d+)/i);
+    return match ? match[1] : null;
+}
 
+async function extractDirectFromTikTok(url) {
+    const response = await axios.get(url, {
+        timeout: 30000,
+        headers: getHeaders(),
+        maxRedirects: 5,
+    });
+
+    const html = typeof response.data === 'string' ? response.data : '';
+    const match = html.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application\/json">([\s\S]*?)<\/script>/);
+    if (!match) throw new Error('Rehydration JSON not found on TikTok page');
+
+    const parsed = JSON.parse(match[1]);
+    const item = parsed?.__DEFAULT_SCOPE__?.['webapp.video-detail']?.itemInfo?.itemStruct;
+    if (!item) throw new Error('Video item struct missing in TikTok page JSON');
+
+    const imgList = item.imagePost?.images?.map((img) => img.imageURL?.urlList?.[0]);
+
+    return normalizePayload({
+        id: item.id,
+        region: item.region,
+        createTime: item.createTime,
+        title: item.desc,
+        author: item.author?.uniqueId,
+        authorName: item.author?.nickname,
+        authorId: item.author?.id,
+        authorAvatar: item.author?.avatarLarger,
+        likes: item.stats?.diggCount,
+        comments: item.stats?.commentCount,
+        shares: item.stats?.shareCount,
+        views: item.stats?.playCount,
+        downloads: item.stats?.downloadCount,
+        collects: item.stats?.collectCount,
+        duration: item.video?.duration,
+        musicTitle: item.music?.title,
+        musicAuthor: item.music?.authorName,
+        musicOriginal: item.music?.original,
+        musicUrl: item.music?.playUrl,
+        coverUrl: item.video?.cover,
+        originCoverUrl: item.video?.originCover,
+        noWmVideoUrl: item.video?.playAddr,
+        wmVideoUrl: item.video?.downloadAddr,
+        images: imgList,
+    }, 'Direct-Page-Extractor');
+}
+
+function buildFullInfoCaption(data) {
+    return [
+        '╭━━━━❲ *TIKTOK FULL DETAILS* ❳━━━━╮',
+        '┃',
+        `┃  📝 *Title:* ${data.title.slice(0, 220)}`,
+        `┃  🆔 *Video ID:* ${data.id}`,
+        `┃  🌍 *Region:* ${data.region}`,
+        `┃  🗓️ *Published:* ${formatDate(data.createTime)}`,
+        '┃',
+        `┃  👤 *Author:* ${data.authorName} (@${data.author})`,
+        `┃  🪪 *Author ID:* ${data.authorId}`,
+        '┃',
+        '┃  📊 *Statistics:*',
+        `┃  • 👁️ Views: ${formatNumber(data.views)}`,
+        `┃  • ❤️ Likes: ${formatNumber(data.likes)}`,
+        `┃  • 💬 Comments: ${formatNumber(data.comments)}`,
+        `┃  • 🔄 Shares: ${formatNumber(data.shares)}`,
+        `┃  • ⭐ Favorites: ${formatNumber(data.collects)}`,
+        `┃  • 📥 Downloads: ${formatNumber(data.downloads)}`,
+        '┃',
+        `┃  ⏱️ *Duration:* ${formatDuration(data.duration)}`,
+        `┃  📦 *File Size:* ${formatSize(data.size || data.wmSize)}`,
+        `┃  🎶 *Music:* ${data.musicTitle}`,
+        `┃  🎤 *Music Artist:* ${data.musicAuthor}${data.musicOriginal ? ' (Original)' : ''}`,
+        `┃  📁 *Format:* ${data.type === 'images' ? `Photo Carousel (${data.images.length})` : 'Video'}`,
+        `┃  💧 *Quality:* ${data.watermarkLabel}`,
+        `┃  🔧 *Source:* ${data.api}`,
+        '┃',
+        '╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯',
+        '_⚡ Zenitsu TikTok Downloader • ©CybernovA_',
+    ].join('\n');
+}
+
+async function sendVideoWithFallback(sock, from, msg, data) {
+    let sent = false;
+
+    // 1. Essai par Buffer (plus fiable avec les URLs signées TikTok CDN)
+    for (const candidateUrl of data.videoCandidates) {
+        try {
+            const videoBuffer = await downloadBuffer(candidateUrl, 60000, 'https://www.tiktok.com/');
+            await sock.sendMessage(from, {
+                video: videoBuffer,
+                mimetype: 'video/mp4',
+                caption: `🎬 *TikTok Video*\n\n👤 @${data.author} • ⏱️ ${formatDuration(data.duration)}\n💧 ${data.watermarkLabel}\n\n_©CybernovA_`,
+                contextInfo: STYLE,
+            }, { quoted: msg });
+            sent = true;
+            break;
+        } catch (e) {
+            console.log(`⚠️ Video buffer attempt failed (${candidateUrl.slice(0, 60)}...): ${e.message}`);
+        }
+    }
+
+    // 2. Repli direct par URL si le téléchargement buffer a échoué
+    if (!sent && data.videoCandidates[0]) {
+        await sock.sendMessage(from, {
+            video: { url: data.videoCandidates[0] },
+            mimetype: 'video/mp4',
+            caption: `🎬 *TikTok Video*\n\n👤 @${data.author} • ⏱️ ${formatDuration(data.duration)}\n💧 ${data.watermarkLabel}\n\n_©CybernovA_`,
+            contextInfo: STYLE,
+        }, { quoted: msg });
+    }
+}
+
+async function sendAudioTrack(sock, from, msg, data) {
+    if (!data.musicUrl) return;
+
+    try {
+        const audioBuffer = await downloadBuffer(data.musicUrl, 45000, 'https://www.tiktok.com/');
+        await sock.sendMessage(from, {
+            audio: audioBuffer,
+            mimetype: 'audio/mpeg',
+            ptt: false,
+            contextInfo: STYLE,
+        }, { quoted: msg });
+    } catch (e) {
+        console.log(`⚠️ Audio buffer failed, trying direct URL: ${e.message}`);
+        try {
+            await sock.sendMessage(from, {
+                audio: { url: data.musicUrl },
+                mimetype: 'audio/mpeg',
+                ptt: false,
+                contextInfo: STYLE,
+            }, { quoted: msg });
+        } catch (urlErr) {
+            console.log(`⚠️ Audio send failed completely: ${urlErr.message}`);
+        }
+    }
+}
+
+// ═══════════════════════════════════════
+// COMMANDE PRINCIPALE
+// ═══════════════════════════════════════
 module.exports = {
     name: 'tiktok',
     aliases: ['tt', 'tik', 'tiktokdl'],
     category: 'downloader',
+    description: 'Download TikTok videos, photo carousels, and audio with full metadata',
 
     async execute({ sock, msg, args, jid }) {
         const from = jid || msg?.key?.remoteJid;
-        const url = args[0];
+        const url = args[0]?.trim();
+
         if (!from) return;
 
         if (!url || !/tiktok\.com/i.test(url)) {
-            if (msg?.key) await sock.sendMessage(from, { react: { text: '❓', key: msg.key } }).catch(() => {});
+            try { await sock.sendMessage(from, { react: { text: '❓', key: msg.key } }); } catch (_) {}
             return sock.sendMessage(from, {
-                text: '❌ *Usage:*\n`.tiktok [TikTok link]`\n\n*Examples:*\n`.tiktok https://vm.tiktok.com/xxxxx`',
+                text: '❌ *Usage:*\n`.tiktok <TikTok URL>`\n\n*Examples:*\n`.tiktok https://vm.tiktok.com/xxxxx`\n`.tiktok https://www.tiktok.com/@username/video/123456789`',
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
 
-        if (msg?.key) await sock.sendMessage(from, { react: { text: '⏳', key: msg.key } }).catch(() => {});
+        try { await sock.sendMessage(from, { react: { text: '⏳', key: msg.key } }); } catch (_) {}
 
         try {
-            // ─── 1. Metadata (fallback chain) ───
-            const { result: data, provider: metaProvider } = await fallbackRunner(
-                META_PROVIDERS.map(p => ({ name: p.name, fn: () => p.fn(url) })),
-                { stopOnFirstSuccess: true, delayBetweenMs: 400 }
-            );
+            let data = null;
 
-            // ─── 2. Caption ───
-            const caption = `╭━━━━❲ *TIKTOK DOWNLOAD* ❳━━━━╮
-┃  🎵 *Title:* ${(data.title || 'No title').substring(0, 100)}
-┃  👤 *Author:* @${data.author} (${data.authorName || 'Unknown'})
-┃
-┃  📊 *Statistics:*
-┃  • ❤️ Likes: ${formatNumber(data.likes)}
-┃  • 💬 Comments: ${formatNumber(data.comments)}
-┃  • 👁️ Views: ${formatNumber(data.views)}
-┃  • 🔄 Shares: ${formatNumber(data.shares)}
-┃  • 📥 Downloads: ${formatNumber(data.downloads)}
-┃
-┃  ⏱️ *Duration:* ${formatDuration(data.duration)}
-┃  🎶 *Music:* ${(data.musicTitle || 'Unknown').substring(0, 50)}
-┃  🎤 *Artist:* ${data.musicAuthor || 'Unknown'}
-┃
-┃  📁 *Type:* ${data.type === 'images' ? `Photos (${data.images.length})` : 'Video'}
-┃  📦 *Size:* ${formatSize(data.size)}
-┃  🔧 *Source:* ${metaProvider}
-╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯
-
-_⚡ Maximum quality • ©CybernovA_`;
-
-            // ─── 3. Cover ───
-            let coverSent = false;
-            if (data.coverUrl) {
+            for (const api of TIKTOK_APIS) {
                 try {
-                    const coverBuf = await downloadBuffer(data.coverUrl, { timeout: 15000 });
-                    await sock.sendMessage(from, { image: coverBuf, caption, contextInfo: STYLE }, { quoted: msg });
-                    coverSent = true;
-                } catch (err) { console.warn('⚠️ cover failed:', err.message); }
+                    data = await api.fetch(url);
+                    if (data) break;
+                } catch (err) {
+                    console.log(`⚠️ [${api.name}] failed: ${err.message}`);
+                }
+                await delay(600);
             }
-            if (!coverSent) await sock.sendMessage(from, { text: caption, contextInfo: STYLE }, { quoted: msg });
+
+            if (!data) {
+                data = await extractDirectFromTikTok(url);
+            }
+
+            const infoCaption = buildFullInfoCaption(data);
+            const coverToSend = data.coverUrl || data.originCoverUrl || data.authorAvatar;
+
+            // 1. Envoyer la photo de couverture + toutes les informations
+            if (coverToSend) {
+                try {
+                    const coverBuffer = await downloadBuffer(coverToSend, 20000, 'https://www.tiktok.com/');
+                    await sock.sendMessage(from, {
+                        image: coverBuffer,
+                        caption: infoCaption,
+                        contextInfo: STYLE,
+                    }, { quoted: msg });
+                } catch (_) {
+                    await sock.sendMessage(from, {
+                        text: infoCaption,
+                        contextInfo: STYLE,
+                    }, { quoted: msg });
+                }
+            } else {
+                await sock.sendMessage(from, {
+                    text: infoCaption,
+                    contextInfo: STYLE,
+                }, { quoted: msg });
+            }
 
             await delay(1200);
 
-            // ─── 4. Photos carousel ───
+            // 2. Envoyer le contenu principal (toutes les photos OU la vidéo)
             if (data.type === 'images') {
-                const maxImages = Math.min(data.images.length, 10);
-                for (let i = 0; i < maxImages; i++) {
+                let sentCount = 0;
+                for (let i = 0; i < data.images.length; i++) {
                     try {
-                        const imgBuf = await downloadBuffer(data.images[i], { timeout: 20000 });
+                        const imgBuf = await downloadBuffer(data.images[i], 25000, 'https://www.tiktok.com/');
                         await sock.sendMessage(from, {
                             image: imgBuf,
-                            caption: `📸 *Photo ${i + 1}/${maxImages}*`,
+                            caption: `📸 *Photo ${i + 1}/${data.images.length}*\n_©CybernovA_`,
                             contextInfo: STYLE,
-                        }, { quoted: i === 0 ? msg : undefined });
+                        });
+                        sentCount++;
                         await delay(800);
-                    } catch (err) { console.warn(`⚠️ photo ${i + 1}:`, err.message); }
-                }
-            }
-
-            // ─── 5. Video ───
-            else {
-                const candidates = [
-                    { url: data.videoUrlHD, label: 'HD' },
-                    { url: data.videoUrl,   label: 'No-Watermark' },
-                    { url: data.videoUrlWM, label: 'Watermark' },
-                ].filter(c => c.url);
-
-                let videoBuf = null, videoLabel = 'none';
-                for (const c of candidates) {
-                    try {
-                        console.log(`📥 Trying ${c.label}...`);
-                        videoBuf = await downloadBuffer(c.url, { timeout: 120000 });
-                        videoLabel = c.label;
-                        console.log(`✅ ${c.label} OK (${formatSize(videoBuf.length)})`);
-                        break;
-                    } catch (err) { console.warn(`⚠️ ${c.label}:`, err.message); }
-                }
-
-                if (videoBuf) {
-                    const videoCaption = `🎬 *TikTok Video (${videoLabel})*\n\n👤 @${data.author}\n🎵 ${(data.musicTitle || '').substring(0, 50)}\n⏱️ ${formatDuration(data.duration)}\n📦 ${formatSize(videoBuf.length)}\n\n_⚡ Zenitsu TikTok_`;
-
-                    try {
-                        await sock.sendMessage(from, {
-                            video: videoBuf,
-                            mimetype: 'video/mp4',
-                            caption: videoCaption,
-                            contextInfo: STYLE,
-                        }, { quoted: msg });
-                        console.log('✅ Video sent');
-                    } catch (sendErr) {
-                        console.warn('⚠️ video send failed → document:', sendErr.message);
-                        try {
-                            await sock.sendMessage(from, {
-                                document: videoBuf,
-                                mimetype: 'video/mp4',
-                                fileName: `tiktok_${videoLabel}_${Date.now()}.mp4`,
-                                caption: videoCaption,
-                            }, { quoted: msg });
-                            console.log('✅ Video as document');
-                        } catch (docErr) { console.error('❌ doc fallback:', docErr.message); }
+                    } catch (imgErr) {
+                        console.log(`⚠️ Photo ${i + 1} skipped: ${imgErr.message}`);
                     }
-                    await delay(1200);
-                } else {
-                    await sock.sendMessage(from, {
-                        text: '⚠️ *Video download failed*\n\nAll sources failed. Music will still be attempted.',
-                        contextInfo: STYLE,
-                    }, { quoted: msg });
                 }
+                if (sentCount === 0) {
+                    throw new Error('Failed to download carousel images');
+                }
+            } else {
+                await sendVideoWithFallback(sock, from, msg, data);
+                await delay(1200);
             }
 
-            // ─── 6. Music ───
-            if (data.musicUrl) {
-                try {
-                    console.log('🎵 Downloading music...');
-                    const musicBuf = await downloadBuffer(data.musicUrl, { timeout: 60000 });
-                    const baseName = (data.musicTitle || 'tiktok_music').replace(/[^a-zA-Z0-9_\-\s]/g, '').replace(/\s+/g, '_').substring(0, 60) || 'tiktok_music';
+            // 3. Envoyer l'audio ensuite
+            await sendAudioTrack(sock, from, msg, data);
 
-                    await sock.sendMessage(from, {
-                        audio: musicBuf,
-                        mimetype: 'audio/mpeg',
-                        ptt: false,
-                        fileName: `${baseName}.mp3`,
-                    }, { quoted: msg });
+            // 4. Réaction et résumé final
+            try { await sock.sendMessage(from, { react: { text: '✅', key: msg.key } }); } catch (_) {}
 
-                    await sock.sendMessage(from, {
-                        text: `🎵 *TikTok Music*\n\n🎶 *Title:* ${data.musicTitle}\n👤 *Artist:* ${data.musicAuthor || 'Unknown'}\n📦 *Size:* ${formatSize(musicBuf.length)}\n\n_⚡ Zenitsu TikTok_`,
-                        contextInfo: STYLE,
-                    }, { quoted: msg });
-                    console.log('✅ Music sent');
-                } catch (err) { console.warn('⚠️ music:', err.message); }
-            }
-
-            if (msg?.key) await sock.sendMessage(from, { react: { text: '✅', key: msg.key } }).catch(() => {});
-
-        } catch (err) {
-            console.error('❌ TikTok error:', err.message);
-            if (msg?.key) await sock.sendMessage(from, { react: { text: '❌', key: msg.key } }).catch(() => {});
+            await delay(1000);
             await sock.sendMessage(from, {
-                text: `❌ *TikTok Download Failed*\n\n${err.message}\n\n_⚡ Try again with another link._`,
+                text: [
+                    '✅ *TikTok Download Completed!*',
+                    `• *Title:* ${data.title.slice(0, 80)}`,
+                    `• *Author:* @${data.author}`,
+                    `• *Type:* ${data.type === 'images' ? `${data.images.length} Photo(s)` : 'Video + Audio'}`,
+                    `• *Views / Likes:* ${formatNumber(data.views)} / ${formatNumber(data.likes)}`,
+                    `• *API Used:* ${data.api}`,
+                    '\n_©CybernovA_',
+                ].join('\n'),
+                contextInfo: STYLE,
+            }, { quoted: msg });
+        } catch (err) {
+            console.error('❌ TikTok command error:', err.message);
+            try { await sock.sendMessage(from, { react: { text: '❌', key: msg.key } }); } catch (_) {}
+
+            await sock.sendMessage(from, {
+                text: `❌ *TikTok Download Failed*\n\n📌 *Reason:* ${err.message}\n\n💡 Make sure the link is valid and the post is public.\n_©CybernovA_`,
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
