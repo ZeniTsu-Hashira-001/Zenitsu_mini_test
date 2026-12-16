@@ -114,7 +114,7 @@ async function generateQcImage({ avatarUrl, text, name, type }) {
         type,
     });
 
-    const qcUrl = `${QC_BASE}?${params.toString()}`;
+    const qcUrl = `${QC_BASE}?${params.toString()}&api_key=sylph-ebe16eb2`;
     console.log(`📸 qc: requesting ${qcUrl.substring(0, 120)}...`);
 
     const res = await axios.get(qcUrl, {
