@@ -39,9 +39,9 @@ module.exports = {
 
             const text =
                 `🍲 *${meal.strMeal}*\n\n` +
-                `🌍 *Origine:* ${meal.strArea || 'Inconnue'}\n` +
-                `🏷️ *Catégorie:* ${meal.strCategory || 'Plat'}\n\n` +
-                `📝 *Ingrédients:*\n${ingredients.join('\n')}\n\n` +
+                `🌍 *Origin:* ${meal.strArea || 'Inconnue'}\n` +
+                `🏷️ *Category:* ${meal.strCategory || 'Plat'}\n\n` +
+                `📝 *Ingredients:*\n${ingredients.join('\n')}\n\n` +
                 `👨‍🍳 *Instructions:*\n${(meal.strInstructions || '').substring(0, 800)}${(meal.strInstructions || '').length > 800 ? '…' : ''}\n\n` +
                 `🔗 *Source:* ${meal.strSource || meal.strYoutube || 'TheMealDB'}\n\n` +
                 '⚡ _Zenitsu Recipes_';
@@ -62,7 +62,7 @@ module.exports = {
             console.error('❌ recipe error:', err.message);
             try { await sock.sendMessage(jid, { react: { text: '❌', key: msg.key } }); } catch (_) {}
             await sock.sendMessage(jid, {
-                text: `❌ *Impossible de récupérer une recette.*\n\n${err.message}`,
+                text: `❌ *Retry*\n\n${err.message}`,
                 contextInfo: STYLE,
             }, { quoted: msg });
         }
